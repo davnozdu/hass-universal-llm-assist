@@ -1,6 +1,6 @@
 # Universal LLM Assist
 
-Custom Home Assistant conversation integration for **Ollama Cloud, DeepSeek, Groq, Gemini**, and other OpenAI-compatible Chat Completions APIs. It receives text from an existing Assist voice pipeline, lets the model call Home Assistant's built-in Assist tools, and sends a short answer back to the pipeline. Optional **Fish Audio** text-to-speech generates the spoken answer; speech recognition remains configured separately in Home Assistant.
+Custom Home Assistant conversation integration for **Ollama Cloud, DeepSeek, Groq, Gemini**, and other OpenAI-compatible Chat Completions APIs. It receives text from an existing Assist voice pipeline, lets the model call Home Assistant's built-in Assist tools, and sends a short answer back to the pipeline. Optional **Fish Audio** text-to-speech generates the spoken answer. Optional **Local voice** runs Russian speech recognition and speech synthesis on the Home Assistant machine itself, so only the command text goes to the cloud LLM.
 
 ## Requirements
 
@@ -44,6 +44,29 @@ The Fish Audio key is saved only in the Home Assistant config entry. The integra
 
 API keys are stored in Home Assistant's config entries, outside the integration code directory. Replacing the code during an update does not remove those entries. Empty optional key fields leave existing saved keys in place.
 
+### Local voice (speech recognition and speech without the cloud)
+
+Two on-device engines for Assist pipelines, the same ones that run on XREAL One Pro glasses:
+
+- **Speech recognition:** [tinyasr](https://github.com/dkaraush/tinyasr) Zipformer model `en-ru-uk` (Russian, English, Ukrainian).
+- **Speech:** Silero v5.6 Russian voices (`xenia`, `baya`, `kseniya`, `aidar`, `eugene`) through a small C engine. Stress and «ё» are placed automatically.
+
+Audio never leaves the machine. Two static executables for x86_64 and aarch64 (2 MB) ship with the integration; no Python packages are installed. The models (57 MB) are downloaded once into `config/local_voice/` from the `models-v1` release and checked by SHA-256.
+
+1. Open this integration's **Configure** menu, choose **Local voice**, and turn on **Enable local voice**. Defaults: Russian recognition, accurate mode, voice `xenia`, speed 1, 4 CPU threads.
+2. In **Settings → Voice assistants**, open a pipeline and choose **Local Voice** as the speech-to-text engine and as the text-to-speech engine. The conversation agent stays as it is. Voice satellites using that pipeline switch over immediately.
+
+| Setting | Default | |
+| --- | --- | --- |
+| Recognition language | Russian | Russian, English, Ukrainian, or Automatic (the model picks among the three; more mistakes). Applies regardless of the pipeline language. |
+| Recognition mode | Accurate | Accurate weighs 4 hypotheses (beam search), about a quarter slower; Fast keeps one. |
+| Voice / speed | xenia / 1.0 | Can also be overridden per pipeline or in `tts.speak`. |
+| CPU threads | 4 | |
+
+Speed on an Intel Celeron N5095 (no AVX): 10 s of speech is recognized in 2.4 s (accurate) or 1.9 s (fast); an 8.8 s answer is synthesized in 0.85 s, a short one in 0.16 s. The recognizer keeps its model in memory (about 120 MB); the speech engine maps its model per answer.
+
+The engines' source is in `native/` (`./native/build.sh` builds both architectures; needs rustup, zig and git). The speech model is converted from the original Silero weights with `tools/export_model.py` (needs PyTorch).
+
 ### Updates
 
 The integration creates a **Universal LLM Assist** update entity. It checks GitHub releases every six hours. Install a new version from Home Assistant's update panel, or enable **Install new releases automatically** in the model settings to download and install updates as they appear. Installation keeps a backup of the previous component directory and restarts Home Assistant. Existing v0.1.0 manual installations need one manual upgrade to v0.2.2 before this update entity becomes available.
@@ -66,3 +89,8 @@ The model list is loaded only when requested in the setup or options menu. No ke
 ## Development
 
 The release workflow packages `custom_components/universal_llm_assist` as `universal_llm_assist.zip` when a `v*` tag is pushed. It does not embed API keys.
+
+## License
+
+The integration is **GPL-3.0-or-later**, because the bundled recognizer links tinyasr (GPL-3.0). The speech engine in `native/xrealtts` is MIT. The `en-ru-uk` recognition model is GPL-3.0 (tinyasr), Silero VAD is MIT. The **Silero TTS v5.6** weights are © [Silero](https://github.com/snakers4/silero-models) under **CC BY-NC-SA 4.0** (non-commercial use only); the converted `silero_v56_q8.bin` is distributed under the same terms.
+

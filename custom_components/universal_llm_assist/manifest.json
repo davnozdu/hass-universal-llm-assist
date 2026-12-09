@@ -3,10 +3,15 @@
   "name": "Universal LLM Assist",
   "codeowners": [],
   "config_flow": true,
-  "dependencies": ["conversation", "llm", "tts"],
+  "dependencies": [
+    "conversation",
+    "llm",
+    "stt",
+    "tts"
+  ],
   "documentation": "https://github.com/davnozdu/hass-universal-llm-assist",
   "integration_type": "service",
   "iot_class": "cloud_polling",
   "requirements": [],
-  "version": "0.2.4"
+  "version": "0.3.0"
 }

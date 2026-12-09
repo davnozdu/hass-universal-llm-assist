@@ -50,6 +50,7 @@ from .const import (
     PROVIDERS,
 )
 from .fish import fetch_voices
+from .local_voice import clean_local_input, local_voice_schema
 from .numbers import parse_fish_speed
 from .preview import store_preview
 from .settings import merged_settings
@@ -267,6 +268,7 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
                 "fish_voice_search",
                 "fish_voice_preview",
                 "fish_browser_preview",
+                "local_voice",
             ],
             description_placeholders={
                 "provider_name": PROVIDERS.get(
@@ -361,6 +363,18 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
                 )[0],
                 "key_status": "✓" if self._settings.get(CONF_API_KEY) else "—"
             },
+        )
+
+    async def async_step_local_voice(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Speech recognition and synthesis on this machine (no cloud)."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="", data={**self._entry.options, **clean_local_input(user_input)}
+            )
+        return self.async_show_form(
+            step_id="local_voice", data_schema=local_voice_schema(self._settings)
         )
 
     async def async_step_fish_audio(

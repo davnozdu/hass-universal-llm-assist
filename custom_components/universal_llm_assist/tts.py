@@ -1,4 +1,4 @@
-"""Fish Audio text-to-speech for Assist pipelines."""
+"""Text-to-speech for Assist pipelines: Fish Audio (cloud) and Local Voice (this machine)."""
 
 import asyncio
 import logging
@@ -6,9 +6,9 @@ from typing import Any
 
 import aiohttp
 
-from homeassistant.components.tts import TextToSpeechEntity
+from homeassistant.components.tts import ATTR_VOICE, TextToSpeechEntity, Voice
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -24,6 +24,12 @@ from .const import (
     CONF_FISH_TOP_P,
     CONF_FISH_VOICE,
 )
+from . import local_runtime
+from .engine import EngineError
+from .local_voice import LocalVoiceRuntime
+from .local_voice_const import CONF_SPEED as CONF_LOCAL_SPEED
+from .local_voice_const import CONF_VOICE as CONF_LOCAL_VOICE
+from .local_voice_const import TTS_LANGUAGES, VOICES
 from .settings import merged_settings
 
 LOGGER = logging.getLogger(__name__)
@@ -38,8 +44,12 @@ async def async_setup_entry(
 ) -> None:
     """Add Fish Audio only after its key has been configured."""
     settings = merged_settings(entry.data, entry.options)
+    entities: list[TextToSpeechEntity] = []
     if settings.get(CONF_FISH_API_KEY):
-        async_add_entities([FishAudioTTS(entry, settings)])
+        entities.append(FishAudioTTS(entry, settings))
+    if runtime := local_runtime(hass, entry):
+        entities.append(LocalVoiceTTS(entry, runtime))
+    async_add_entities(entities)
 
 
 class FishAudioTTS(TextToSpeechEntity):
@@ -63,6 +73,38 @@ class FishAudioTTS(TextToSpeechEntity):
         audio = await synthesize_fish_audio(self.hass, self._settings, message)
         return "mp3", audio
 
+
+
+class LocalVoiceTTS(TextToSpeechEntity):
+    """Speak answers on this machine (Silero v5.6, Russian)."""
+
+    _attr_name = "Local Voice"
+    _attr_supported_languages = TTS_LANGUAGES
+    _attr_default_language = "ru"
+    _attr_supported_options = [ATTR_VOICE, "speed"]
+
+    def __init__(self, entry: ConfigEntry, runtime: LocalVoiceRuntime) -> None:
+        self._attr_unique_id = f"{entry.entry_id}_local_tts"
+        self._runtime = runtime
+        self._attr_default_options = {
+            ATTR_VOICE: runtime.settings[CONF_LOCAL_VOICE],
+            "speed": runtime.settings[CONF_LOCAL_SPEED],
+        }
+
+    @callback
+    def async_get_supported_voices(self, language: str) -> list[Voice] | None:
+        if language not in TTS_LANGUAGES:
+            return None
+        return [Voice(voice_id, name) for voice_id, name in VOICES.items()]
+
+    async def async_get_tts_audio(
+        self, message: str, language: str, options: dict[str, Any]
+    ) -> tuple[str | None, bytes | None]:
+        try:
+            audio = await self._runtime.speak(message, options.get(ATTR_VOICE), options.get("speed"))
+        except EngineError as err:
+            raise HomeAssistantError(f"Local speech synthesis failed: {err}") from err
+        return "wav", audio
 
 async def synthesize_fish_audio(
     hass: HomeAssistant,

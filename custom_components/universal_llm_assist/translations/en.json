@@ -64,7 +64,8 @@
           "fish_audio": "Configure Fish Audio speech",
           "fish_voice_search": "Find Fish Audio voice by language",
           "fish_voice_preview": "Listen to a test phrase",
-          "fish_browser_preview": "Listen to voice in browser"
+          "fish_browser_preview": "Listen to voice in browser",
+          "local_voice": "Local voice (recognition and speech without the cloud)"
         },
         "description": "{provider_name} key saved: {llm_key_status}. Fish Audio key saved: {fish_key_status}. A check mark means the key is stored in Home Assistant."
       },
@@ -152,6 +153,26 @@
       "fish_browser_ready": {
         "title": "Voice ready to play",
         "description": "[▶ Open audio in browser]({preview_url}). The link lasts five minutes. Press Submit to save the selected voice."
+      },
+      "local_voice": {
+        "title": "Local voice",
+        "description": "Speech recognition (tinyasr) and speech synthesis (Silero, Russian voices) run on this server; audio never leaves it. After saving, choose Local Voice in the voice pipeline.",
+        "data": {
+          "local_voice_enabled": "Enable local voice",
+          "local_asr_language": "Recognition language",
+          "local_asr_mode": "Recognition mode",
+          "local_voice": "Voice",
+          "local_speed": "Speech speed",
+          "local_threads": "CPU threads"
+        },
+        "data_description": {
+          "local_voice_enabled": "Adds Local Voice to the speech-to-text and text-to-speech choices of voice pipelines. About 57 MB of models are downloaded the first time.",
+          "local_asr_language": "The language you speak. Automatic picks among Russian, English and Ukrainian but makes more mistakes.",
+          "local_asr_mode": "Accurate weighs 4 hypotheses and is about a quarter slower. Fast keeps one.",
+          "local_voice": "Voice for answers (Russian only).",
+          "local_speed": "1 is normal speed.",
+          "local_threads": "CPU cores used for recognition and speech."
+        }
       }
     },
     "error": {
@@ -167,6 +188,22 @@
     },
     "abort": {
       "invalid_voice": "Invalid voice."
+    }
+  },
+  "selector": {
+    "local_asr_language": {
+      "options": {
+        "ru": "Russian",
+        "en": "English",
+        "uk": "Ukrainian",
+        "auto": "Automatic (ru/en/uk)"
+      }
+    },
+    "local_asr_mode": {
+      "options": {
+        "accurate": "Accurate",
+        "fast": "Fast"
+      }
     }
   }
 }
