@@ -81,6 +81,16 @@ How a phrase is handled: simple commands — «выключи свет в зал
 
 Measured on an Intel Celeron N5095 (no AVX2): 1.0–1.5 s for a typical command, 3 s for the first one while the prompt cache warms up. The model stays resident, so there is no reload per phrase.
 
+Three levels, conservative by design:
+
+| Level | What it handles | Time |
+| --- | --- | --- |
+| Rules (`fast_path.py`) | memorized phrases: on/off, whole house, brightness, colour, volume, status, scripts, «через 10 минут» | microseconds |
+| Local FunctionGemma | free wording, several devices in one phrase, areas | 1–3 s |
+| Cloud agent (optional) | whatever the local model was not sure about | 2–5 s |
+
+In **Configure → Send difficult requests to the cloud** you can pick a cloud entry as the last resort. It is off by default: without it the local agent answers «Не понял команду» and nothing leaves the house. Escalation happens only when the local model returns no call at all or cannot resolve a single device — never when a rule already matched.
+
 ### Updates
 
 The integration creates a **Universal LLM Assist** update entity. It checks GitHub releases every six hours. Install a new version from Home Assistant's update panel, or enable **Install new releases automatically** in the model settings to download and install updates as they appear. Installation keeps a backup of the previous component directory and restarts Home Assistant. Existing v0.1.0 manual installations need one manual upgrade to v0.2.2 before this update entity becomes available.

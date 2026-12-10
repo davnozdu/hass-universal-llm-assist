@@ -20,6 +20,7 @@ from homeassistant.helpers.selector import (
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
+    SelectSelectorMode,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
@@ -27,6 +28,8 @@ from homeassistant.helpers.selector import (
 
 from .client import fetch_models
 from .const import (
+    CONF_LOCAL_FALLBACK,
+    CONF_LOCAL_FALLBACK_ENTRY,
     CONF_LOCAL_FAST,
     CONF_LOCAL_MODEL,
     CONF_LOCAL_TIMEOUT,
@@ -290,6 +293,7 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
                 "fish_voice_preview",
                 "fish_browser_preview",
                 "local_voice",
+                "local_escalation",
             ],
             description_placeholders={
                 "provider_name": PROVIDERS.get(
@@ -397,6 +401,48 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
         return self.async_show_form(
             step_id="local_voice", data_schema=local_voice_schema(self._settings)
         )
+
+    async def async_step_local_escalation(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Opt-in: hand over to a cloud agent when the local model is unsure."""
+        current = self._settings
+        if user_input is not None:
+            return self.async_create_entry(
+                title="",
+                data={
+                    **self._entry.options,
+                    CONF_LOCAL_FALLBACK: bool(user_input.get(CONF_LOCAL_FALLBACK)),
+                    CONF_LOCAL_FALLBACK_ENTRY: str(
+                        user_input.get(CONF_LOCAL_FALLBACK_ENTRY) or ""
+                    ),
+                },
+            )
+        choices = [
+            SelectOptionDict(label=f"{entry.title} ({PROVIDERS[provider][0]})", value=entry.entry_id)
+            for entry in self.hass.config_entries.async_entries(DOMAIN)
+            if entry.entry_id != self._entry.entry_id
+            and entry.disabled_by is None
+            and (provider := merged_settings(entry.data, entry.options).get(CONF_PROVIDER))
+            in PROVIDERS
+            and provider != LOCAL_PROVIDER
+        ]
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_LOCAL_FALLBACK, default=bool(current.get(CONF_LOCAL_FALLBACK, False))
+                ): BooleanSelector(),
+                vol.Optional(
+                    CONF_LOCAL_FALLBACK_ENTRY,
+                    default=current.get(CONF_LOCAL_FALLBACK_ENTRY, ""),
+                ): SelectSelector(
+                    SelectSelectorConfig(
+                        options=choices, mode=SelectSelectorMode.DROPDOWN
+                    )
+                ),
+            }
+        )
+        return self.async_show_form(step_id="local_escalation", data_schema=schema)
 
     async def async_step_fish_audio(
         self, user_input: dict[str, Any] | None = None

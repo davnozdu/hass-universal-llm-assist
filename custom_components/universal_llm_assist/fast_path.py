@@ -61,6 +61,25 @@ MEDIA_WORDS = {
     "следующий": ("next", ("трек", "песню", "переключи", "дальше")),
     "предыдущий": ("prev", ("трек", "песню", "верни", "назад")),
 }
+
+# Синонимы медиа: люди говорят «приостанови», «продолжи», «дальше».
+MEDIA_ACTIONS = {
+    "play_pause": ("пауза", "приостанови", "приостановить", "продолжи", "продолжай",
+                   "сними с паузы", "плей", "воспроизведение", "стоп старт"),
+    "volume_up": ("громче", "погромче", "прибавь звук", "прибавь громкость", "увеличь звук",
+                  "увеличь громкость"),
+    "volume_down": ("тише", "потише", "убавь звук", "убавь громкость", "уменьши звук",
+                    "уменьши громкость", "сбавь громкость"),
+    "next": ("следующий", "следующую", "дальше", "переключи трек", "переключи песню"),
+    "prev": ("предыдущий", "предыдущую", "назад трек", "верни трек", "верни песню"),
+}
+
+COLORS = {
+    "красн": "red", "зелен": "green", "синий": "blue", "син": "blue",
+    "бел": "white", "желт": "yellow", "фиолет": "purple", "оранж": "orange",
+}
+
+SCRIPT_VERBS = ("запусти", "выполни", "вруби", "поставь", "переключи на", "включи сценарий")
 NUMBERS = {
     "десять": 10, "пятнадцать": 15, "двадцать": 20, "тридцать": 30, "сорок": 40,
     "пятьдесят": 50, "шестьдесят": 60, "семьдесят": 70, "восемьдесят": 80, "девяносто": 90,
@@ -86,6 +105,27 @@ def number_from(text: str, default: int | None = None) -> int | None:
     return default
 
 
+# Как люди называют устройства, если в entity_id этого слова нет.
+EXTRA_ALIASES = {
+    "nightlight": ["ночная лампа", "ночник", "лампа"],
+    "tv_pristavka": ["приставка", "тв приставка", "ми бокс", "коробка"],
+    "televizor": ["телик", "тв", "телевизор", "экран"],
+    "google_nest": ["колонка", "гугл", "колонка в зале"],
+    "spalnia_google": ["колонка в спальне", "гугл в спальне"],
+    "magichome": ["лента", "подсветка", "цветная лента"],
+    "fountain": ["фонтан", "насос"],
+    "ikea": ["вентилятор", "айкеа"],
+    "humidifier": ["увлажнитель"],
+    "temperature": ["температура", "градусы", "тепло"],
+    "humidity": ["влажность"],
+    "sterilization": ["стерилизатор"],
+    "rozetka": ["розетка", "розетку"],
+    "google_zal": ["москва 24", "россия 1"],
+    "sunrise": ["рассвет"],
+    "rice": ["рис"],
+}
+
+
 def aliases(entity: Entity) -> list[str]:
     """Все слова, по которым человек может назвать это устройство."""
     words: list[str] = []
@@ -96,6 +136,9 @@ def aliases(entity: Entity) -> list[str]:
         if not token or token in ("unknown", "home", "assistant", "voice"):
             continue
         words.append(TRANSLIT.get(token, token))
+    for key, extra in EXTRA_ALIASES.items():
+        if key in slug:
+            words.extend(extra)
     if entity.area:
         words.append(f"{normalize(entity.area)} {entity.domain}")
     seen: list[str] = []
@@ -107,20 +150,29 @@ def aliases(entity: Entity) -> list[str]:
 
 
 def stem(word: str) -> str:
-    """Отрезает окончание: «спальня» и «спальне» должны считаться одним словом."""
-    return word[:-2] if len(word) > 5 else word
+    """Отрезает окончание: «спальня», «спальне», «спальни» дают один корень."""
+    return word[:-2] if len(word) > 4 else word
+
+
+def word_hit(alias_word: str, phrase_words: set[str]) -> bool:
+    """Слово названия совпало с каким-то словом фразы (по корню)."""
+    if len(alias_word) < 3:
+        return alias_word in phrase_words
+    root = stem(alias_word)
+    return any(word == alias_word or word.startswith(root) for word in phrase_words)
 
 
 def score(entity: Entity, phrase: str) -> int:
     """Сколько символов названия устройства совпало; длиннее — точнее."""
+    phrase_words = set(phrase.split())
     best = 0
     for alias in aliases(entity):
         if alias in phrase:
-            best = max(best, len(alias))
+            best = max(best, len(alias) + 4)
             continue
-        root = stem(alias)
-        if len(root) >= 4 and root in phrase:
-            best = max(best, len(root))
+        words = alias.split()
+        if words and all(word_hit(word, phrase_words) for word in words):
+            best = max(best, len(alias))
     return best
 
 
@@ -165,6 +217,20 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
         if minutes and "минут" in text:
             delay = minutes
 
+    # Цвет: «сделай свет в зале синим»
+    for root, color in COLORS.items():
+        if root in text:
+            target = pick(text, entities, "light")
+            if target is not None and target.domain == "light":
+                return [Action("set_light_color", {"entity_id": target.entity_id, "color": color})]
+            break
+
+    # Сценарии: «запусти Москва 24 в зале»
+    if any(verb in text for verb in SCRIPT_VERBS):
+        script = pick(text, entities, "script")
+        if script is not None and script.domain == "script":
+            return [Action("run_script", {"script_id": script.entity_id})]
+
     # Яркость: «яркость 30», «ярче», «тусклее на 20»
     if "ярк" in text or "процент" in text or any(word in text for word in UP_WORDS + DOWN_WORDS):
         target = pick(text, entities, "light")
@@ -178,21 +244,20 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
             value = number_from(text)
             if value is not None:
                 return [Action("set_brightness", {"entity_id": target.entity_id, "value": max(1, min(100, value))})]
-        return None
+        # не свет — возможно, это про звук, идём дальше
 
-    # Медиа
-    for word, (action, _) in MEDIA_WORDS.items():
-        if word in text:
+    # Медиа: «приостанови телевизор», «сделай громче в зале»
+    for action, phrases in MEDIA_ACTIONS.items():
+        if any(phrase in text for phrase in phrases):
             target = pick(text, entities, "media_player")
             if target is not None and target.domain == "media_player":
                 return [Action("media_control", {"entity_id": target.entity_id, "action": action})]
-            players = [entity for entity in entities if entity.domain == "media_player"]
-            if not players:
-                return None
             return None  # без имени плеера пусть решает модель
 
     # Вопрос о состоянии
-    if any(word in text for word in STATUS_WORDS) and "?" in phrase or any(word in text for word in ("какая температура", "какая влажность", "сколько градусов")):
+    if any(word in text for word in STATUS_WORDS) or any(
+        word in text for word in ("какая температура", "какая влажность", "сколько градусов")
+    ):
         for entity in entities:
             if entity.domain == "sensor" and score(entity, text):
                 return [Action("get_device_status", {"entity_id": entity.entity_id})]
@@ -202,7 +267,11 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
         return None
 
     service = None
-    if any(word in text for word in OFF_WORDS):
+    if "не нужно чтобы" in text or "не надо чтобы" in text:
+        service = "turn_off"
+    elif "нужно чтобы" in text or "надо чтобы" in text:
+        service = "turn_on"
+    elif any(word in text for word in OFF_WORDS):
         service = "turn_off"
     elif any(word in text for word in TOGGLE_WORDS):
         service = "toggle"

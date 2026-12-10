@@ -173,6 +173,17 @@
           "local_speed": "1 is normal speed.",
           "local_threads": "CPU cores used for recognition and speech."
         }
+      },
+      "local_escalation": {
+        "title": "Send difficult requests to the cloud",
+        "description": "Simple commands and everything the local model understands stay on this machine. When the local model is not sure, the request goes to the cloud agent you pick here as the last resort.",
+        "data": {
+          "local_cloud_fallback": "Send difficult requests to the cloud",
+          "local_cloud_fallback_entry": "Cloud agent (last resort)"
+        },
+        "data_description": {
+          "local_cloud_fallback_entry": "Simple commands and everything the local model understands stay on this machine. When the local model is not sure, the request goes to the cloud agent you pick here as the last resort."
+        }
       }
     },
     "error": {

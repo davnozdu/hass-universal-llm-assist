@@ -107,29 +107,38 @@ class LocalIntentHandler:
 
     async def async_handle(
         self, user_input: conversation.ConversationInput
-    ) -> conversation.ConversationResult:
-        """Handle one phrase: simple template -> at once, free wording -> the model."""
+    ) -> conversation.ConversationResult | None:
+        """Handle one phrase.
+
+        Returns None when the local engine is not sure: the caller may then escalate
+        to a cloud agent (opt-in) instead of answering «Не понял».
+        """
         entities = entities_of(self.hass)
 
         fast = fast_match(user_input.text, entities) if self._settings.fast else None
         if fast:
             LOGGER.debug("fast path: %s", user_input.text)
-            return self._result(user_input, await self._async_execute(user_input.conversation_id, fast, entities))
+            text, _acted = await self._async_execute(user_input.conversation_id, fast, entities)
+            return self._result(user_input, text)
 
         if self._llama is None:
-            return self._result(user_input, "Локальная модель не запущена.", keep=False)
+            return None
         try:
             url = await self._llama.ensure()
             message = await self._client.async_chat(url, system_prompt(entities), user_input.text)
         except LocalModelError as err:
             LOGGER.warning("%s", err)
-            return self._result(user_input, "Модель недоступна.", keep=False)
+            return None
 
         actions = [self._action_from_tool_call(call) for call in (message.get("tool_calls") or [])]
         actions = [action for action in actions if action is not None]
         if not actions:
             actions = parse_calls(str(message.get("content") or ""))
-        return self._result(user_input, await self._async_execute(user_input.conversation_id, actions, entities))
+        if not actions:
+            # The model answered with plain text: this is not a command it can run.
+            return None
+        text, acted = await self._async_execute(user_input.conversation_id, actions, entities)
+        return self._result(user_input, text) if acted else None
 
     @staticmethod
     def _result(
@@ -159,18 +168,25 @@ class LocalIntentHandler:
 
     async def _async_execute(
         self, conversation_id: str, actions: list[Action], entities: list[Entity]
-    ) -> str:
-        """Run the parsed calls and describe the outcome."""
+    ) -> tuple[str, int]:
+        """Run the parsed calls; return the spoken text and how many calls actually ran."""
         if not actions:
-            return "Не понял команду."
+            return "Не понял команду.", 0
         spoken: list[str] = []
+        acted = 0
         for action in actions:
             try:
-                spoken.append(await self._async_run(conversation_id, action, entities))
+                speech = await self._async_run(conversation_id, action, entities)
             except (ValueError, KeyError) as err:
                 LOGGER.debug("bad call %s: %s", action, err)
                 spoken.append("Не понял команду.")
-        return " ".join(part for part in spoken if part)
+                continue
+            if speech.startswith("Не нашёл"):
+                spoken.append(speech)
+                continue
+            acted += 1
+            spoken.append(speech)
+        return " ".join(part for part in spoken if part), acted
 
     async def _async_run(self, conversation_id: str, action: Action, entities: list[Entity]) -> str:
         handlers = {

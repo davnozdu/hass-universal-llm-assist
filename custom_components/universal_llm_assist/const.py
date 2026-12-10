@@ -23,6 +23,8 @@ CONF_FISH_EMOTION = "fish_emotion"
 CONF_LOCAL_MODEL = "local_intent_model"
 CONF_LOCAL_TIMEOUT = "local_intent_timeout"
 CONF_LOCAL_FAST = "local_intent_fast"
+CONF_LOCAL_FALLBACK = "local_cloud_fallback"
+CONF_LOCAL_FALLBACK_ENTRY = "local_cloud_fallback_entry"
 
 DEFAULT_MAX_TOKENS = 1024
 

@@ -1,5 +1,6 @@
 """Conversation agent for Ollama Cloud, DeepSeek, Groq, and Gemini."""
 
+import logging
 from typing import Literal
 
 from homeassistant.components import conversation
@@ -7,11 +8,14 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_API_KEY, CONF_PROMPT, MATCH_ALL
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers import intent as intent_helper
 from homeassistant.helpers import llm
 from homeassistant.exceptions import HomeAssistantError
 
 from .client import assistant_content, completion_messages, completion_tools, request_completion
 from .const import (
+    CONF_LOCAL_FALLBACK,
+    CONF_LOCAL_FALLBACK_ENTRY,
     CONF_LOCAL_FAST,
     CONF_LOCAL_MODEL,
     CONF_LOCAL_TIMEOUT,
@@ -31,7 +35,30 @@ from .intent_agent import IntentSettings, LocalIntentHandler
 from .settings import merged_settings
 from . import local_llama
 
+LOGGER = logging.getLogger(__name__)
 MAX_TOOL_ITERATIONS = 8
+
+
+def escalation_settings(
+    hass: HomeAssistant, entry: ConfigEntry, settings: dict
+) -> dict | None:
+    """Settings of the cloud agent that takes over when the local model is unsure.
+
+    Escalation is opt-in: without the switch, or without a configured cloud entry with a
+    key, the local agent simply answers that it did not understand.
+    """
+    if not settings.get(CONF_LOCAL_FALLBACK):
+        return None
+    target_id = settings.get(CONF_LOCAL_FALLBACK_ENTRY)
+    if not target_id or target_id == entry.entry_id:
+        return None
+    target = hass.config_entries.async_get_entry(target_id)
+    if target is None or target.domain != DOMAIN or target.disabled_by is not None:
+        return None
+    merged = merged_settings(target.data, target.options)
+    if merged.get(CONF_PROVIDER) in (None, LOCAL_PROVIDER) or not merged.get(CONF_API_KEY):
+        return None
+    return merged
 
 
 async def async_setup_entry(
@@ -85,7 +112,20 @@ class UniversalLLMConversation(
                     fast=bool(settings.get(CONF_LOCAL_FAST, True)),
                 ),
             )
-            return await handler.async_handle(user_input)
+            local_result = await handler.async_handle(user_input)
+            if local_result is not None:
+                return local_result
+            escalation = escalation_settings(self.hass, self.entry, settings)
+            if escalation is None:
+                response = intent_helper.IntentResponse(language=user_input.language)
+                response.async_set_speech("Не понял команду.")
+                return conversation.ConversationResult(
+                    response=response,
+                    conversation_id=user_input.conversation_id,
+                    continue_conversation=False,
+                )
+            LOGGER.debug("local model is unsure, escalating to %s", escalation.get(CONF_PROVIDER))
+            settings = escalation
 
         try:
             await chat_log.async_provide_llm_data(
