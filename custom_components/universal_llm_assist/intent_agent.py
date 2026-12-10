@@ -1,0 +1,386 @@
+"""Run Russian voice commands through the local FunctionGemma model.
+
+The handler is not a Home Assistant entity: it is called by the plugin's
+conversation agent when the entry's provider is ``local``. Simple phrases are
+resolved by :mod:`fast_path` without touching the model at all.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from dataclasses import dataclass
+from typing import Any
+
+import aiohttp
+
+from homeassistant.components import conversation
+from homeassistant.const import ATTR_ENTITY_ID
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import intent as intent_helper
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_call_later
+
+from .fast_path import match as fast_match
+from .intent import (
+    COVER_SERVICES,
+    DOMAINS,
+    MEDIA_SERVICES,
+    SERVICES,
+    Action,
+    Entity,
+    brightness_from_step,
+    color_kwargs,
+    openai_tools,
+    parse_calls,
+    pick_status_states,
+    state_speech,
+    summarize_states,
+    system_prompt,
+    tools_schema,
+)
+
+LOGGER = logging.getLogger(__name__)
+
+
+class LocalModelError(Exception):
+    """The local model did not answer."""
+
+
+@dataclass
+class IntentSettings:
+    """Where the model lives and how long to wait for it."""
+
+    model: str = "functiongemma-ha-ru"
+    timeout: int = 10
+    fast: bool = True
+
+
+class LocalModelClient:
+    """Minimal OpenAI-compatible client for the llama-server child process."""
+
+    def __init__(self, hass: HomeAssistant, settings: IntentSettings) -> None:
+        self._session = async_get_clientsession(hass)
+        self._settings = settings
+
+    async def async_chat(self, url: str, system: str, user: str) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": self._settings.model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "temperature": 0,
+            "max_tokens": 160,
+            # Tool schemas are NOT sent: FunctionGemma expands them to ~2000 tokens and the
+            # model was trained on the compact text description inside the system prompt.
+            "stream": False,
+        }
+        try:
+            async with asyncio.timeout(self._settings.timeout):
+                response = await self._session.post(f"{url}/v1/chat/completions", json=payload)
+                body = await response.json(content_type=None)
+        except (TimeoutError, aiohttp.ClientError) as err:
+            raise LocalModelError(f"model did not answer: {err}") from err
+        if not isinstance(body, dict) or "choices" not in body:
+            raise LocalModelError(f"unexpected answer: {str(body)[:200]}")
+        return body["choices"][0]["message"]
+
+
+class LocalIntentHandler:
+    """Russian speech -> Home Assistant service calls, fully on this machine."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        llama: Any,
+        settings: IntentSettings | None = None,
+    ) -> None:
+        self.hass = hass
+        self._llama = llama
+        self._settings = settings or IntentSettings()
+        self._client = LocalModelClient(hass, self._settings)
+        self._last_entity: dict[str, str] = {}
+
+    async def async_handle(
+        self, user_input: conversation.ConversationInput
+    ) -> conversation.ConversationResult:
+        """Handle one phrase: simple template -> at once, free wording -> the model."""
+        entities = entities_of(self.hass)
+
+        fast = fast_match(user_input.text, entities) if self._settings.fast else None
+        if fast:
+            LOGGER.debug("fast path: %s", user_input.text)
+            return self._result(user_input, await self._async_execute(user_input.conversation_id, fast, entities))
+
+        if self._llama is None:
+            return self._result(user_input, "Локальная модель не запущена.", keep=False)
+        try:
+            url = await self._llama.ensure()
+            message = await self._client.async_chat(url, system_prompt(entities), user_input.text)
+        except LocalModelError as err:
+            LOGGER.warning("%s", err)
+            return self._result(user_input, "Модель недоступна.", keep=False)
+
+        actions = [self._action_from_tool_call(call) for call in (message.get("tool_calls") or [])]
+        actions = [action for action in actions if action is not None]
+        if not actions:
+            actions = parse_calls(str(message.get("content") or ""))
+        return self._result(user_input, await self._async_execute(user_input.conversation_id, actions, entities))
+
+    @staticmethod
+    def _result(
+        user_input: conversation.ConversationInput, speech: str, keep: bool = True
+    ) -> conversation.ConversationResult:
+        response = intent_helper.IntentResponse(language=user_input.language)
+        response.async_set_speech(speech)
+        return conversation.ConversationResult(
+            response=response,
+            conversation_id=user_input.conversation_id,
+            continue_conversation=keep,
+        )
+
+    @callback
+    def _action_from_tool_call(self, call: Any) -> Action | None:
+        """Accept both `{"function": {...}}` and a flat shape."""
+        function = call.get("function", call) if isinstance(call, dict) else None
+        if not isinstance(function, dict) or "name" not in function:
+            return None
+        arguments = function.get("arguments") or {}
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except json.JSONDecodeError:
+                return None
+        return Action(function["name"], arguments) if isinstance(arguments, dict) else None
+
+    async def _async_execute(
+        self, conversation_id: str, actions: list[Action], entities: list[Entity]
+    ) -> str:
+        """Run the parsed calls and describe the outcome."""
+        if not actions:
+            return "Не понял команду."
+        spoken: list[str] = []
+        for action in actions:
+            try:
+                spoken.append(await self._async_run(conversation_id, action, entities))
+            except (ValueError, KeyError) as err:
+                LOGGER.debug("bad call %s: %s", action, err)
+                spoken.append("Не понял команду.")
+        return " ".join(part for part in spoken if part)
+
+    async def _async_run(self, conversation_id: str, action: Action, entities: list[Entity]) -> str:
+        handlers = {
+            "set_device_state": self._state,
+            "set_brightness": self._brightness,
+            "set_light_color": self._color,
+            "set_device_value": self._value,
+            "get_device_status": self._status,
+            "media_control": self._media,
+            "run_script": self._script,
+            "activate_scene": self._scene,
+        }
+        handler = handlers.get(action.name)
+        if handler is None:
+            raise ValueError(action.name)
+        return await handler(conversation_id, action.arguments, entities)
+
+    def _resolve(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> list[str]:
+        """entity_id / last / area / domain -> concrete entity ids."""
+        by_id = {item.entity_id: item for item in entities}
+        target = arguments.get("entity_id")
+        if target == "last":
+            last = self._last_entity.get(conversation_id)
+            return [last] if last in by_id else []
+        area = arguments.get("area")
+        domain = arguments.get("domain")
+        if target and target != "all" and target in by_id:
+            return [target]
+        if target == "all" and not domain:
+            # «весь свет» means lamps only, not every device in the house
+            domain = "light"
+        selected = list(by_id.values())
+        if area:
+            selected = [item for item in selected if item.area == area or area == "дом"]
+        if domain:
+            selected = [item for item in selected if item.domain == domain]
+        elif area:
+            selected = [
+                item
+                for item in selected
+                if item.domain in ("light", "switch", "climate", "cover", "media_player")
+            ]
+        if not area and not domain:
+            selected = [item for item in selected if item.domain in ("light", "switch")]
+        return [item.entity_id for item in selected]
+
+    async def _state(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> str:
+        service = arguments.get("service")
+        targets = self._resolve(conversation_id, arguments, entities)
+        if not targets:
+            return "Не нашёл такой прибор."
+        delay = arguments.get("delay_min")
+        domain_map = {item.entity_id: item.domain for item in entities}
+
+        async def call() -> None:
+            for entity_id in targets:
+                domain = domain_map.get(entity_id, entity_id.split(".", 1)[0])
+                if service in COVER_SERVICES and domain == "cover":
+                    await self.hass.services.async_call(
+                        "cover", COVER_SERVICES[service], {ATTR_ENTITY_ID: entity_id}, blocking=True
+                    )
+                elif service in SERVICES:
+                    await self.hass.services.async_call(
+                        domain, SERVICES[service], {ATTR_ENTITY_ID: entity_id}, blocking=True
+                    )
+
+        if delay:
+            async_call_later(
+                self.hass, float(delay) * 60, lambda _now: self.hass.async_create_task(call())
+            )
+            return f"Выполню через {int(float(delay))} мин."
+        await call()
+        self._last_entity[conversation_id] = targets[0]
+        names = [next((i.name for i in entities if i.entity_id == t), t) for t in targets[:3]]
+        verb = {
+            "turn_on": "Включил",
+            "turn_off": "Выключил",
+            "toggle": "Переключил",
+            "open": "Открыл",
+            "close": "Закрыл",
+        }.get(service, "Готово")
+        return f"{verb}: {', '.join(names)}."
+
+    async def _brightness(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> str:
+        targets = self._resolve(conversation_id, arguments, entities)
+        if not targets:
+            return "Не нашёл свет."
+        percent = 0
+        for entity_id in targets:
+            state = self.hass.states.get(entity_id)
+            if arguments.get("value") is not None:
+                percent = max(0, min(100, int(float(arguments["value"]))))
+            else:
+                current = state.attributes.get("brightness") if state else None
+                current_pct = round(current / 255 * 100) if current else None
+                percent = brightness_from_step(current_pct, float(arguments.get("step", 0)))
+            await self.hass.services.async_call(
+                "light", "turn_on", {ATTR_ENTITY_ID: entity_id, "brightness_pct": percent}, blocking=True
+            )
+        self._last_entity[conversation_id] = targets[0]
+        return f"Яркость {percent}%."
+
+    async def _color(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> str:
+        targets = self._resolve(conversation_id, arguments, entities)
+        if not targets:
+            return "Не нашёл свет."
+        payload = color_kwargs(arguments["color"])
+        for entity_id in targets:
+            await self.hass.services.async_call(
+                "light", "turn_on", {ATTR_ENTITY_ID: entity_id, **payload}, blocking=True
+            )
+        self._last_entity[conversation_id] = targets[0]
+        return "Готово."
+
+    async def _value(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> str:
+        targets = self._resolve(conversation_id, arguments, entities)
+        if not targets:
+            return "Не нашёл прибор."
+        domain_map = {item.entity_id: item.domain for item in entities}
+        for entity_id in targets:
+            domain = domain_map.get(entity_id, entity_id.split(".", 1)[0])
+            if domain == "climate":
+                if arguments.get("value") is not None:
+                    await self.hass.services.async_call(
+                        "climate",
+                        "set_temperature",
+                        {ATTR_ENTITY_ID: entity_id, "temperature": float(arguments["value"])},
+                        blocking=True,
+                    )
+                elif arguments.get("step") is not None:
+                    state = self.hass.states.get(entity_id)
+                    current = state.attributes.get("temperature") if state else None
+                    if current is None:
+                        continue
+                    await self.hass.services.async_call(
+                        "climate",
+                        "set_temperature",
+                        {ATTR_ENTITY_ID: entity_id, "temperature": float(current) + float(arguments["step"])},
+                        blocking=True,
+                    )
+            elif domain == "cover" and arguments.get("value") is not None:
+                await self.hass.services.async_call(
+                    "cover",
+                    "set_cover_position",
+                    {ATTR_ENTITY_ID: entity_id, "position": int(float(arguments["value"]))},
+                    blocking=True,
+                )
+        self._last_entity[conversation_id] = targets[0]
+        return "Готово."
+
+    async def _status(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> str:
+        targets = self._resolve(conversation_id, arguments, entities)
+        states = [self.hass.states.get(entity_id) for entity_id in targets]
+        states = [state for state in states if state is not None]
+        kind = arguments.get("state")
+        if (
+            len(states) == 1
+            and arguments.get("entity_id") not in (None, "all")
+            and not arguments.get("area")
+        ):
+            return state_speech(states[0])
+        return summarize_states(pick_status_states(states, kind))
+
+    async def _media(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> str:
+        service = MEDIA_SERVICES.get(arguments.get("action", ""))
+        targets = self._resolve(conversation_id, arguments, entities)
+        if not service or not targets:
+            return "Не понял."
+        for entity_id in targets:
+            await self.hass.services.async_call(
+                "media_player", service, {ATTR_ENTITY_ID: entity_id}, blocking=True
+            )
+        return "Готово."
+
+    async def _script(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> str:
+        script_id = arguments.get("script_id", "")
+        if not script_id.startswith("script."):
+            return "Не нашёл сценарий."
+        await self.hass.services.async_call(
+            "script", "turn_on", {ATTR_ENTITY_ID: script_id}, blocking=True
+        )
+        return "Запустил сценарий."
+
+    async def _scene(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> str:
+        scene_id = arguments.get("scene_id", "")
+        if not scene_id.startswith("scene."):
+            return "Не нашёл сцену."
+        await self.hass.services.async_call(
+            "scene", "turn_on", {ATTR_ENTITY_ID: scene_id}, blocking=True
+        )
+        return "Включил сцену."
+
+
+def entities_of(hass: HomeAssistant) -> list[Entity]:
+    """Everything the model may see: controllable devices, scripts, scenes, sensors."""
+    areas = ar.async_get(hass)
+    registry = er.async_get(hass)
+    result: list[Entity] = []
+    for state in hass.states.async_all(DOMAINS):
+        if state.domain not in DOMAINS:
+            continue
+        entry = registry.async_get(state.entity_id)
+        area_id = entry.area_id if entry else None
+        area_name = areas.async_get_area(area_id).name if area_id else None
+        result.append(
+            Entity(
+                entity_id=state.entity_id,
+                name=entry.name or state.attributes.get("friendly_name") or state.entity_id,
+                area=area_name,
+                domain=state.domain,
+            )
+        )
+    return sorted(result, key=lambda item: (item.domain, item.entity_id))

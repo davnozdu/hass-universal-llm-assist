@@ -1,0 +1,162 @@
+"""The local intent engine: call parsing, prompts and the fast path.
+
+Pure Python: no Home Assistant, no model. The GGUF and llama-server are covered by
+the release checks and the smoke test on the target machine.
+"""
+
+import importlib.util
+from pathlib import Path
+import sys
+import types
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1] / "custom_components/universal_llm_assist"
+
+
+# Modules use relative imports, so load them inside a throwaway package.
+sys.modules.setdefault("ula_local", types.ModuleType("ula_local"))
+sys.modules["ula_local"].__path__ = [str(ROOT)]
+
+
+def _load(name: str, filename: str):
+    full = f"ula_local.{name}"
+    spec = importlib.util.spec_from_file_location(full, ROOT / filename)
+    module = importlib.util.module_from_spec(spec)
+    # dataclasses look the module up in sys.modules while building the class
+    sys.modules[full] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+intent = _load("universal_llm_intent", "intent.py")
+fast_path = _load("universal_llm_fast_path", "fast_path.py")
+
+ENTITIES = [
+    intent.Entity("light.zal", "свет в зале", "зал", "light"),
+    intent.Entity("light.spalnia", "свет в спальне", "спальня", "light"),
+    intent.Entity("light.svet_kukhnia_nightlight", "ночник на кухне", "кухня", "light"),
+    intent.Entity("media_player.televizor", "телевизор", "зал", "media_player"),
+    intent.Entity("sensor.zal_temperature", "температура в зале", "зал", "sensor"),
+    intent.Entity("scene.vecher", "вечер", "зал", "scene"),
+    intent.Entity("script.google_zal_24", "Москва 24 в зале", "зал", "script"),
+]
+
+
+class ParseCallsTest(unittest.TestCase):
+    def test_single_call(self):
+        text = (
+            '<start_function_call>call:set_device_state'
+            '{"entity_id":"light.zal","service":"turn_on"}<end_function_call><end_of_turn>'
+        )
+        calls = intent.parse_calls(text)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].name, "set_device_state")
+        self.assertEqual(calls[0].arguments, {"entity_id": "light.zal", "service": "turn_on"})
+
+    def test_two_calls(self):
+        text = (
+            'call:set_device_state{"entity_id":"light.zal","service":"turn_on"}'
+            'call:run_script{"script_id":"script.google_zal_24"}'
+        )
+        self.assertEqual(len(intent.parse_calls(text)), 2)
+
+    def test_loose_dict_with_escapes(self):
+        text = 'call:set_device_state{"entity_id": <escape>light.zal<escape>, "service": turn_off}'
+        calls = intent.parse_calls(text)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].arguments, {"entity_id": "light.zal", "service": "turn_off"})
+
+    def test_garbage_gives_nothing(self):
+        self.assertEqual(intent.parse_calls("Включил свет."), [])
+
+
+class PromptTest(unittest.TestCase):
+    def test_prompt_lists_devices_and_areas(self):
+        prompt = intent.system_prompt(ENTITIES)
+        self.assertIn("light.zal", prompt)
+        self.assertIn("зал", prompt)
+
+    def test_tools_schema_has_every_tool(self):
+        names = {tool["name"] for tool in intent.tools_schema(ENTITIES)}
+        self.assertEqual(
+            names,
+            {
+                "set_device_state",
+                "set_brightness",
+                "set_light_color",
+                "set_device_value",
+                "get_device_status",
+                "media_control",
+                "run_script",
+                "activate_scene",
+            },
+        )
+
+    def test_only_local_urls_are_accepted(self):
+        """Loopback and the home network are fine; the internet is not."""
+        for allowed in ("http://127.0.0.1:8080", "http://192.168.0.10:8080", "http://10.0.0.5:11434"):
+            self.assertEqual(intent.ensure_local_url(allowed), allowed)
+        for forbidden in ("https://api.openai.com", "http://8.8.8.8:80", "https://ollama.com/v1"):
+            with self.assertRaises(ValueError):
+                intent.ensure_local_url(forbidden)
+
+
+class FastPathTest(unittest.TestCase):
+    def calls(self, phrase):
+        actions = fast_path.match(phrase, ENTITIES)
+        return None if actions is None else [(a.name, a.arguments) for a in actions]
+
+    def test_named_light(self):
+        self.assertEqual(
+            self.calls("выключи свет в зале"),
+            [("set_device_state", {"entity_id": "light.zal", "service": "turn_off"})],
+        )
+
+    def test_case_and_punctuation(self):
+        self.assertEqual(
+            self.calls("Погаси, пожалуйста, свет в спальне!"),
+            [("set_device_state", {"entity_id": "light.spalnia", "service": "turn_off"})],
+        )
+
+    def test_whole_house_means_lamps(self):
+        self.assertEqual(
+            self.calls("выключи весь свет в доме"),
+            [("set_device_state", {"entity_id": "all", "area": "дом", "domain": "light", "service": "turn_off"})],
+        )
+
+    def test_brightness_percent(self):
+        self.assertEqual(
+            self.calls("яркость 30 в спальне"),
+            [("set_brightness", {"entity_id": "light.spalnia", "value": 30})],
+        )
+
+    def test_brightness_dim(self):
+        self.assertEqual(
+            self.calls("сделай тусклее на 20 в зале"),
+            [("set_brightness", {"entity_id": "light.zal", "step": -20})],
+        )
+
+    def test_media_volume(self):
+        self.assertEqual(
+            self.calls("сделай громче телевизор"),
+            [("media_control", {"entity_id": "media_player.televizor", "action": "volume_up"})],
+        )
+
+    def test_sensor_question(self):
+        self.assertEqual(
+            self.calls("какая температура в зале"),
+            [("get_device_status", {"entity_id": "sensor.zal_temperature"})],
+        )
+
+    def test_delay(self):
+        self.assertEqual(
+            self.calls("выключи свет в зале через 10 минут"),
+            [("set_device_state", {"entity_id": "light.zal", "service": "turn_off", "delay_min": 10})],
+        )
+
+    def test_free_wording_goes_to_the_model(self):
+        self.assertIsNone(self.calls("сделай уютно как в кино"))
+
+
+if __name__ == "__main__":
+    unittest.main()

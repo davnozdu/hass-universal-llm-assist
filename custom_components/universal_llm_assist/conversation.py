@@ -12,6 +12,9 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .client import assistant_content, completion_messages, completion_tools, request_completion
 from .const import (
+    CONF_LOCAL_FAST,
+    CONF_LOCAL_MODEL,
+    CONF_LOCAL_TIMEOUT,
     CONF_BASE_URL,
     CONF_CONTROL,
     CONF_MAX_TOKENS,
@@ -23,7 +26,10 @@ from .const import (
     DEFAULT_PROMPT,
     DOMAIN,
 )
+from .const import LOCAL_MODEL_NAME, LOCAL_PROVIDER, LOCAL_TIMEOUT
+from .intent_agent import IntentSettings, LocalIntentHandler
 from .settings import merged_settings
+from . import local_llama
 
 MAX_TOOL_ITERATIONS = 8
 
@@ -67,6 +73,20 @@ class UniversalLLMConversation(
         chat_log: conversation.ChatLog,
     ) -> conversation.ConversationResult:
         settings = merged_settings(self.entry.data, self.entry.options)
+
+        if settings.get(CONF_PROVIDER) == LOCAL_PROVIDER:
+            # The local model speaks its own call format and needs no chat log tools.
+            handler = LocalIntentHandler(
+                self.hass,
+                local_llama(self.hass, self.entry.entry_id),
+                IntentSettings(
+                    model=str(settings.get(CONF_LOCAL_MODEL, LOCAL_MODEL_NAME)),
+                    timeout=int(settings.get(CONF_LOCAL_TIMEOUT, LOCAL_TIMEOUT)),
+                    fast=bool(settings.get(CONF_LOCAL_FAST, True)),
+                ),
+            )
+            return await handler.async_handle(user_input)
+
         try:
             await chat_log.async_provide_llm_data(
                 user_input.as_llm_context(DOMAIN),
