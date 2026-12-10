@@ -1,5 +1,7 @@
 # Universal LLM Assist
 
+[![Sponsor](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA?logo=github&logoColor=white)](https://github.com/sponsors/davnozdu)
+
 Custom Home Assistant conversation integration for **Ollama Cloud, DeepSeek, Groq, Gemini**, and other OpenAI-compatible Chat Completions APIs. It receives text from an existing Assist voice pipeline, lets the model call Home Assistant's built-in Assist tools, and sends a short answer back to the pipeline. Optional **Fish Audio** text-to-speech generates the spoken answer. Optional **Local voice** runs Russian speech recognition and speech synthesis on the Home Assistant machine itself, so only the command text goes to the cloud LLM.
 
 ## Requirements
@@ -94,3 +96,12 @@ The release workflow packages `custom_components/universal_llm_assist` as `unive
 
 The integration is **GPL-3.0-or-later**, because the bundled recognizer links tinyasr (GPL-3.0). The speech engine in `native/xrealtts` is MIT. The `en-ru-uk` recognition model is GPL-3.0 (tinyasr), Silero VAD is MIT. The **Silero TTS v5.6** weights are © [Silero](https://github.com/snakers4/silero-models) under **CC BY-NC-SA 4.0** (non-commercial use only); the converted `silero_v56_q8.bin` is distributed under the same terms.
 
+## Поддержать проект
+
+Проект делается один, в свободное время и бесплатно. Если он сэкономил вам время —
+можно отблагодарить:
+
+- **GitHub Sponsors**: https://github.com/sponsors/davnozdu — разово или ежемесячно
+- **PayPal**: https://paypal.me/davnozdu
+
+[![Sponsor](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA?logo=github&logoColor=white)](https://github.com/sponsors/davnozdu)
