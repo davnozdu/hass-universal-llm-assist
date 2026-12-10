@@ -20,6 +20,9 @@ CONF_FISH_LANGUAGE = "fish_language"
 CONF_FISH_TEMPERATURE = "fish_temperature"
 CONF_FISH_TOP_P = "fish_top_p"
 CONF_FISH_EMOTION = "fish_emotion"
+CONF_LOCAL_MODEL = "local_intent_model"
+CONF_LOCAL_TIMEOUT = "local_intent_timeout"
+CONF_LOCAL_FAST = "local_intent_fast"
 
 DEFAULT_MAX_TOKENS = 1024
 
@@ -33,6 +36,8 @@ PROVIDERS = {
         "gemini-3.8-flash",
     ),
     "custom": ("Other OpenAI-compatible API", "", ""),
+    # Runs on this machine: llama-server is started by the integration itself.
+    "local": ("Local FunctionGemma (this server)", "http://127.0.0.1", "functiongemma-ha-ru"),
 }
 
 DEFAULT_PROMPT = (
@@ -45,3 +50,8 @@ DEFAULT_PROMPT = (
     "or explain your reasoning unless asked. For a successful action say only a short "
     "confirmation, such as 'Готово' or 'Свет включён'."
 )
+
+LOCAL_PROVIDER = "local"
+LOCAL_MODEL_NAME = "functiongemma-ha-ru"
+LOCAL_TIMEOUT = 10
+LOCAL_CONTEXT = 2048

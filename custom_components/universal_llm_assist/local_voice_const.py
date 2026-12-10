@@ -63,4 +63,13 @@ MODEL_TTS = ModelFile(
     "647c2a1aef7c6cde973f91b61c79ef05a0917489ba5b4c57b82229b3657ebfd1",
     "1efe0e1c89a1e462bb19128898927e740fbf7143e6bc878824dc200ac18e2e07",
 )
+MODEL_INTENT = ModelFile(
+    "functiongemma-ha-ru-q8_0.gguf",
+    # Опубликованный gzip-архив появится позже; пока файл кладётся на сервер вручную,
+    # и проверка ниже пропускает скачивание, если хэш распакованной модели совпал.
+    "",
+    "3e9eb14ad8e86c7b332d692d52b702ab1fdb95468cb8a41a90ebb7bdaa04d62e",
+)
 MODELS = (MODEL_ASR, MODEL_VAD, MODEL_TTS)
+INTENT_MODELS = (MODEL_INTENT,)
+INTENT_BINARY = "llama-server"

@@ -27,6 +27,12 @@ from homeassistant.helpers.selector import (
 
 from .client import fetch_models
 from .const import (
+    CONF_LOCAL_FAST,
+    CONF_LOCAL_MODEL,
+    CONF_LOCAL_TIMEOUT,
+    LOCAL_MODEL_NAME,
+    LOCAL_PROVIDER,
+    LOCAL_TIMEOUT,
     CONF_BASE_URL,
     CONF_AUTO_UPDATE,
     CONF_CONTROL,
@@ -51,6 +57,7 @@ from .const import (
 )
 from .fish import fetch_voices
 from .local_voice import clean_local_input, local_voice_schema
+from .local_voice_const import CONF_LOCAL_ENABLED
 from .numbers import parse_fish_speed
 from .preview import store_preview
 from .settings import merged_settings
@@ -136,10 +143,24 @@ class UniversalLLMAssistConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         if user_input is not None:
             provider = user_input[CONF_PROVIDER]
+            if provider == LOCAL_PROVIDER:
+                # The local model is started by the integration itself: no key, no model list.
+                return self.async_create_entry(
+                    title=(user_input.get(CONF_NAME) or "").strip() or PROVIDERS[provider][0],
+                    data={},
+                    options={
+                        CONF_PROVIDER: provider,
+                        CONF_CONTROL: True,
+                        CONF_LOCAL_MODEL: LOCAL_MODEL_NAME,
+                        CONF_LOCAL_TIMEOUT: LOCAL_TIMEOUT,
+                        CONF_LOCAL_FAST: True,
+                        CONF_LOCAL_ENABLED: True,
+                    },
+                )
             url = (user_input.get(CONF_BASE_URL) or PROVIDERS[provider][1]).strip()
             if not _valid_url(url):
                 errors[CONF_BASE_URL] = "invalid_url"
-            elif not user_input[CONF_API_KEY].strip():
+            elif not (user_input.get(CONF_API_KEY) or "").strip():
                 errors[CONF_API_KEY] = "required"
             else:
                 self._connection = {
@@ -160,7 +181,7 @@ class UniversalLLMAssistConfigFlow(ConfigFlow, domain=DOMAIN):
                     )
                 ),
                 vol.Required(CONF_NAME, default="Universal LLM Assist"): str,
-                vol.Required(CONF_API_KEY): TextSelector(
+                vol.Optional(CONF_API_KEY, default=""): TextSelector(
                     TextSelectorConfig(type=TextSelectorType.PASSWORD)
                 ),
                 vol.Optional(CONF_BASE_URL): TextSelector(

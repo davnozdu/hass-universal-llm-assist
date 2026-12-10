@@ -4,11 +4,28 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 
-from .const import DOMAIN
+import logging
+from pathlib import Path
+
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+from .const import CONF_PROVIDER, DOMAIN, LOCAL_PROVIDER
+from .engine import EngineError, binary_path
+from .llama import LlamaError, LlamaServer
 from .local_voice import LocalVoiceRuntime
-from .local_voice_const import CONF_LOCAL_ENABLED
+from .local_voice_const import (
+    CONF_LOCAL_ENABLED,
+    CONF_THREADS,
+    DEFAULTS,
+    INTENT_BINARY,
+    INTENT_MODELS,
+    MODELS_DIR,
+)
+from .models import ModelError, ensure_models
 from .preview import FishPreviewView
 from .settings import merged_settings
+
+LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = [Platform.CONVERSATION, Platform.STT, Platform.TTS, Platform.UPDATE]
 
@@ -18,6 +35,35 @@ def local_runtime(hass: HomeAssistant, entry: ConfigEntry) -> LocalVoiceRuntime 
     return hass.data.get(DOMAIN, {}).get("local", {}).get(entry.entry_id)
 
 
+def local_llama(hass: HomeAssistant, entry_id: str) -> LlamaServer | None:
+    """The entry's local intent model server, if it is running."""
+    return hass.data.get(DOMAIN, {}).get("llama", {}).get(entry_id)
+
+
+async def async_start_llama(
+    hass: HomeAssistant, entry: ConfigEntry, settings: dict
+) -> LlamaServer | None:
+    """Download the model if needed and start llama-server next to Home Assistant."""
+    directory = Path(hass.config.path(MODELS_DIR))
+    try:
+        await ensure_models(
+            hass, async_get_clientsession(hass), directory, INTENT_MODELS
+        )
+        binary = await hass.async_add_executor_job(binary_path, INTENT_BINARY)
+    except (ModelError, EngineError) as err:
+        LOGGER.error("Local intent model is not available: %s", err)
+        return None
+    threads = int(settings.get(CONF_THREADS, DEFAULTS[CONF_THREADS]))
+    server = LlamaServer(binary, directory / INTENT_MODELS[0].name, threads=threads)
+    try:
+        await server.start()
+    except LlamaError as err:
+        LOGGER.error("Local intent model did not start: %s", err)
+        return None
+    LOGGER.info("Local intent model is ready on %s", server.url)
+    return server
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up the conversation agent."""
     state = hass.data.setdefault(DOMAIN, {})
@@ -25,6 +71,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.http.register_view(FishPreviewView(hass))
         state["preview_view_registered"] = True
     settings = merged_settings(entry.data, entry.options)
+    if settings.get(CONF_PROVIDER) == LOCAL_PROVIDER:
+        state.setdefault("llama", {})
+        entry.async_create_background_task(
+            hass,
+            _async_prepare_llama(hass, entry, settings),
+            f"{DOMAIN} local intent warm-up",
+        )
     if settings.get(CONF_LOCAL_ENABLED):
         runtime = LocalVoiceRuntime(hass, settings)
         state.setdefault("local", {})[entry.entry_id] = runtime
@@ -44,7 +97,20 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         runtime := hass.data.get(DOMAIN, {}).get("local", {}).pop(entry.entry_id, None)
     ):
         await runtime.async_stop()
+    if unloaded and (
+        server := hass.data.get(DOMAIN, {}).get("llama", {}).pop(entry.entry_id, None)
+    ):
+        await server.stop()
     return unloaded
+
+
+async def _async_prepare_llama(
+    hass: HomeAssistant, entry: ConfigEntry, settings: dict
+) -> None:
+    """Keep the model off the startup path: the agent answers as soon as it is up."""
+    server = await async_start_llama(hass, entry, settings)
+    if server is not None:
+        hass.data.setdefault(DOMAIN, {}).setdefault("llama", {})[entry.entry_id] = server
 
 
 async def async_update_options(hass: HomeAssistant, entry: ConfigEntry) -> None:

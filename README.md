@@ -69,6 +69,18 @@ Speed on an Intel Celeron N5095 (no AVX): 10 s of speech is recognized in 2.4 s 
 
 The engines' source is in `native/` (`./native/build.sh` builds both architectures; needs rustup, zig and git). The speech model is converted from the original Silero weights with `tools/export_model.py` (needs PyTorch).
 
+### Local FunctionGemma (intent model on this machine)
+
+A second kind of provider: instead of an API key, the integration starts a bundled `llama-server` (static executable in `bin/<arch>/`, 23 MB) and keeps a fine-tuned **FunctionGemma 270M** model in memory. Nothing leaves the machine and there is no add-on, no published port: the server listens on `127.0.0.1` inside the Home Assistant container.
+
+1. **Settings → Devices & services → Add integration → Universal LLM Assist**, choose **Local FunctionGemma (this server)**. No key and no model list are requested; the entry is created at once.
+2. The GGUF model (278 MB, `functiongemma-ha-ru-q8_0.gguf`) is expected in `config/local_voice/`; if its SHA-256 matches, it is used as is. Otherwise the integration looks for a published archive and reports what is missing.
+3. In **Settings → Voice assistants** pick this entry as the conversation agent. Speech recognition and speech can come from the same integration (**Local voice** section above).
+
+How a phrase is handled: simple commands — «выключи свет в зале», «весь свет в доме», «яркость 30 в спальне», «громче», «какая температура в зале», «через 10 минут» — are resolved by rules in `fast_path.py` without the model, in microseconds. Everything else goes to FunctionGemma, which answers with `<start_function_call>call:...` and calls one of eight tools: `set_device_state`, `set_brightness`, `set_light_color`, `set_device_value`, `get_device_status`, `media_control`, `run_script`, `activate_scene`.
+
+Measured on an Intel Celeron N5095 (no AVX2): 1.0–1.5 s for a typical command, 3 s for the first one while the prompt cache warms up. The model stays resident, so there is no reload per phrase.
+
 ### Updates
 
 The integration creates a **Universal LLM Assist** update entity. It checks GitHub releases every six hours. Install a new version from Home Assistant's update panel, or enable **Install new releases automatically** in the model settings to download and install updates as they appear. Installation keeps a backup of the previous component directory and restarts Home Assistant. Existing v0.1.0 manual installations need one manual upgrade to v0.2.2 before this update entity becomes available.
@@ -85,6 +97,7 @@ The default prompt is tuned for spoken responses: short, in the user's language,
 | DeepSeek | `https://api.deepseek.com` | `/models` |
 | Groq | `https://api.groq.com/openai/v1` | `/models` |
 | Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | `/models` |
+| Local FunctionGemma | `http://127.0.0.1:<free port>` (started by the integration) | fixed model, no catalog |
 
 The model list is loaded only when requested in the setup or options menu. No key is stored in this repository; Home Assistant stores keys in its config entry data.
 
