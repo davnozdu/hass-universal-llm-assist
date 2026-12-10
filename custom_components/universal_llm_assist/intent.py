@@ -78,6 +78,11 @@ COLORS: dict[str, tuple[int, int, int]] = {
     "red": (255, 0, 0),
     "green": (0, 255, 0),
     "blue": (0, 0, 255),
+    "white": (255, 255, 255),
+    "yellow": (255, 200, 0),
+    "orange": (255, 120, 0),
+    "purple": (150, 0, 255),
+    "cyan": (0, 255, 255),
 }
 WHITE: dict[str, int] = {"warm": 2200, "neutral": 4000, "cold": 6500}
 SERVICES = {"turn_on": "turn_on", "turn_off": "turn_off", "toggle": "toggle"}
@@ -310,7 +315,9 @@ def color_kwargs(color: str) -> dict[str, Any]:
     if color in COLORS:
         red, green, blue = COLORS[color]
         return {"rgb_color": [red, green, blue]}
-    return {"color_temp_kelvin": WHITE[color]}
+    if color in WHITE:
+        return {"color_temp_kelvin": WHITE[color]}
+    raise ValueError(f"unknown colour: {color}")
 
 
 def state_speech(state: Any) -> str:
