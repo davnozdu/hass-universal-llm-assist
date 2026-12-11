@@ -31,6 +31,7 @@ class _Base(ButtonEntity):
         self.hass = hass
         self._entry = entry
         self._attr_device_info = {"identifiers": {(DOMAIN, entry.entry_id)}, "name": entry.title}
+        self._attr_unique_id = f"{self._slug}_{entry.entry_id}"
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -45,7 +46,7 @@ class LearnedResetButton(_Base):
 
     _attr_name = "Сбросить выученные команды"
     _attr_icon = "mdi:backspace-outline"
-    _attr_unique_id = "universal_llm_assist_learned_reset"
+    _slug = "universal_llm_assist_learned_reset"
 
     async def async_press(self) -> None:
         await async_reset_learned(self.hass)
@@ -56,7 +57,7 @@ class LearnedReviewButton(_Base):
 
     _attr_name = "Проверить выученные команды"
     _attr_icon = "mdi:check-decagram-outline"
-    _attr_unique_id = "universal_llm_assist_learned_review"
+    _slug = "universal_llm_assist_learned_review"
 
     async def async_press(self) -> None:
         await async_review_learned(self.hass)
