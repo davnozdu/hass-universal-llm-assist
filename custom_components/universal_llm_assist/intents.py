@@ -82,7 +82,9 @@ JUNK_SENSOR_WORDS = (
     "scene_history", "message", "voltage", "water_check", "drive_state", "event_mode",
     "remaining_storage", "used_storage", "device_temperature",
     # русские имена датчиков устройства: «температура устройства», «время работы устройства»
-    "ustroistva",
+    "ustroistva", "vremia_raboty", "water_check",
+    # «batareia» — русская транслитерация в entity_id; «battery» её не ловит
+    "batarei",
 )
 
 

@@ -229,6 +229,8 @@ class ServiceSensorTest(unittest.TestCase):
             "sensor.backup_last_successful_automatic_backup",
             "sensor.datchik_dvizheniia_kukhnia_temperatura_ustroistva",
             "sensor.libenska_a_stop_location_latitude",
+            "sensor.datchik_dvizheniia_kukhnia_batareia",
+            "sensor.ikea_zal_vremia_raboty_filtra",
             "sensor.magichome_zj_rgbw_koridor_unknown_ip_address",
         ):
             self.assertTrue(intent.is_service_sensor(entity_id), entity_id)
