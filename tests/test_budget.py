@@ -57,8 +57,9 @@ class DeadlineTest(unittest.TestCase):
         self.assertGreater(deadline.remaining(), 4.5)
 
     def test_expired_after_the_budget(self):
-        deadline = budget.Deadline(0.2)
-        time.sleep(0.25)
+        # Ниже MIN_BUDGET значение не опускается — берём самый короткий допустимый.
+        deadline = budget.Deadline(budget.MIN_BUDGET)
+        time.sleep(budget.MIN_BUDGET + 0.05)
         self.assertTrue(deadline.expired())
         self.assertEqual(deadline.remaining(), 0.0)
 
