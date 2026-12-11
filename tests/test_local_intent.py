@@ -215,3 +215,31 @@ class StateSpeechTest(unittest.TestCase):
     def test_normal_sensor(self):
         state = self._State("sensor.zal_temperature", "21.5", {"unit_of_measurement": "°C"})
         self.assertEqual(intent.state_speech(state), "sensor.zal_temperature: 21,5 °C")
+
+
+class ServiceSensorTest(unittest.TestCase):
+    """Служебные датчики не идут в промпт: голосом о них не спрашивают."""
+
+    def test_junk_is_filtered(self):
+        for entity_id in (
+            "sensor.pixel_watch_5_battery_level",
+            "sensor.lenta1_rssi",
+            "sensor.sonoff_s26_myplug_my_sonoff_s26_rozetka1_connected_ssid",
+            "sensor.nas702ac4_volume_used_hdd1",
+            "sensor.backup_last_successful_automatic_backup",
+            "sensor.datchik_dvizheniia_kukhnia_temperatura_ustroistva",
+            "sensor.libenska_a_stop_location_latitude",
+            "sensor.magichome_zj_rgbw_koridor_unknown_ip_address",
+        ):
+            self.assertTrue(intent.is_service_sensor(entity_id), entity_id)
+
+    def test_real_measurements_stay(self):
+        for entity_id in (
+            "sensor.spalnia_temperature",
+            "sensor.zal_humidity",
+            "sensor.ikea_zal_pm2_5",
+            "sensor.datchik_dvizheniia_kukhnia_osveshchennost",
+            "sensor.xiaomi_cooker_remaining_minutes",
+            "sensor.sun_next_dawn",
+        ):
+            self.assertFalse(intent.is_service_sensor(entity_id), entity_id)

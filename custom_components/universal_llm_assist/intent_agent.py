@@ -29,6 +29,7 @@ from .fast_path import match as fast_match
 from .intents import (
     COVER_SERVICES,
     DOMAINS,
+    is_service_sensor,
     MEDIA_SERVICES,
     SERVICES,
     Action,
@@ -472,6 +473,9 @@ def entities_of(hass: HomeAssistant) -> list[Entity]:
     result: list[Entity] = []
     for state in hass.states.async_all(DOMAINS):
         if state.domain not in DOMAINS:
+            continue
+        if state.domain == "sensor" and is_service_sensor(state.entity_id):
+            # Заряд батарейки и уровень Wi-Fi модели не нужны: они только шумят.
             continue
         entry = registry.async_get(state.entity_id)
         if entry is not None and entry.disabled_by is not None:

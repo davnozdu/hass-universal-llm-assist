@@ -70,6 +70,26 @@ def _loose_dict(body: str) -> dict[str, Any]:
     return result
 
 DOMAINS = ("light", "switch", "climate", "cover", "media_player", "sensor", "script", "scene")
+
+# Служебные датчики: заряд батарейки, уровень Wi-Fi, прошивка, аптайм, бэкапы.
+# Голосом о них не спрашивают, а промпт они раздувают на треть и путают модель:
+# «уровень pm2.5» уже уходил в батарейку часов.
+JUNK_SENSOR_WORDS = (
+    "battery", "charger", "charging", "rssi", "ssid", "signal", "wifi", "ip_address",
+    "build", "firmware", "version", "uptime", "last_restart", "restart_reason",
+    "connect_count", "free_memory", "memory_usage", "cpu_usage", "volume_used",
+    "backup", "link", "latitude", "longitude", "zone", "platform", "updated",
+    "scene_history", "message", "voltage", "water_check", "drive_state", "event_mode",
+    "remaining_storage", "used_storage", "device_temperature",
+    # русские имена датчиков устройства: «температура устройства», «время работы устройства»
+    "ustroistva",
+)
+
+
+def is_service_sensor(entity_id: str) -> bool:
+    """Датчик нужен модели, только если это измерение, а не служебное поле устройства."""
+    name = entity_id.lower()
+    return any(word in name for word in JUNK_SENSOR_WORDS)
 CONTROLLABLE = ("light", "switch", "climate", "cover", "media_player")
 SENSOR_KINDS = {"temperature": "temp", "humidity": "humidity", "carbon_dioxide": "co2"}
 TEMP_UNITS = {"°C": "градуса", "°F": "градуса"}
