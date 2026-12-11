@@ -28,6 +28,10 @@ from homeassistant.helpers.selector import (
 
 from .client import fetch_models
 from .const import (
+    CONF_LEARNED_REVIEW,
+    LEARNED_REVIEW_DAILY,
+    LEARNED_REVIEW_OFF,
+    LEARNED_REVIEW_WEEKLY,
     CONF_LOCAL_FALLBACK,
     CONF_LOCAL_FALLBACK_ENTRY,
     CONF_LOCAL_FAST,
@@ -281,6 +285,30 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
     def _settings(self) -> dict[str, Any]:
         return merged_settings(self._entry.data, self._entry.options)
 
+    async def async_step_learned_review(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Как часто проверять выученные команды в фоне."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="", data={**self._settings, **user_input}
+            )
+        current = self._settings.get(CONF_LEARNED_REVIEW, LEARNED_REVIEW_WEEKLY)
+        return self.async_show_form(
+            step_id="learned_review",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_LEARNED_REVIEW, default=current): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[LEARNED_REVIEW_OFF, LEARNED_REVIEW_DAILY, LEARNED_REVIEW_WEEKLY],
+                            translation_key="learned_review",
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    )
+                }
+            ),
+        )
+
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -294,6 +322,7 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
                 "fish_browser_preview",
                 "local_voice",
                 "local_escalation",
+                "learned_review",
             ],
             description_placeholders={
                 "provider_name": PROVIDERS.get(

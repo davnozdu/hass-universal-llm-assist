@@ -13,6 +13,7 @@ from pathlib import Path
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
+    CONF_LEARNED_REVIEW,
     CONF_LOCAL_MODEL,
     CONF_LOCAL_TIMEOUT,
     CONF_PROVIDER,
@@ -138,6 +139,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.http.register_view(FishPreviewView(hass))
         state["preview_view_registered"] = True
     await async_get_learned(hass)
+    _schedule_learned_review(hass, entry)
     if not state.get("learned_service"):
         hass.services.async_register(
             DOMAIN,
@@ -172,6 +174,38 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(async_update_options))
     return True
+
+
+def _schedule_learned_review(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Проверка выученного по расписанию: раз в сутки, раз в неделю или никогда."""
+    settings = merged_settings(entry.data, entry.options)
+    choice = settings.get(CONF_LEARNED_REVIEW, "weekly")
+    hours = {"daily": 24, "weekly": 168}.get(str(choice))
+    if not hours:
+        return
+
+    from datetime import timedelta
+
+    from homeassistant.helpers.event import async_track_time_interval
+
+    async def _run(_now) -> None:
+        from .review import async_review_learned
+
+        await async_review_learned(hass)
+
+    @callback
+    def _start(_event=None) -> None:
+        entry.async_on_unload(
+            async_track_time_interval(hass, _run, timedelta(hours=hours))
+        )
+        LOGGER.warning("Проверка выученных команд включена: каждые %s ч", hours)
+
+    if hass.is_running:
+        _start()
+    else:
+        from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+
+        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _start)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

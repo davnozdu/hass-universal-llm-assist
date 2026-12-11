@@ -10,12 +10,17 @@
 
 from __future__ import annotations
 
+import json
 import logging
 
 from homeassistant.core import HomeAssistant
 
+from homeassistant.const import CONF_API_KEY
+
 from .const import (
+    CONF_BASE_URL,
     CONF_LOCAL_MODEL,
+    CONF_MODEL,
     CONF_LOCAL_TIMEOUT,
     CONF_PROVIDER,
     DOMAIN,
@@ -64,13 +69,24 @@ def _local_entry(hass: HomeAssistant):
     return None
 
 
+def _cloud_entry(hass: HomeAssistant):
+    """Запись с облачным провайдером и ключом — запасной вариант проверки."""
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        settings = merged_settings(entry.data, entry.options)
+        if settings.get(CONF_PROVIDER) == LOCAL_PROVIDER:
+            continue
+        if settings.get(CONF_API_KEY):
+            return entry
+    return None
+
+
 async def _fresh_answer(
     hass: HomeAssistant, phrase: str, entities: list[Entity]
 ) -> list[tuple[str, dict]] | None:
-    """Ответ на фразу «с нуля»: правила, затем локальная модель."""
+    """Ответ на фразу «с нуля»: правила, затем модель (локальная, иначе облачная)."""
     entry = _local_entry(hass)
     if entry is None:
-        return None
+        return await _cloud_answer(hass, phrase, entities)
     settings = merged_settings(entry.data, entry.options)
     from . import local_llama
 
@@ -87,11 +103,57 @@ async def _fresh_answer(
     return [(item.name, item.arguments) for item in actions] if actions else None
 
 
+async def _cloud_answer(
+    hass: HomeAssistant, phrase: str, entities: list[Entity]
+) -> list[tuple[str, dict]] | None:
+    """Та же фраза, но через облако. Нет ключа или сети — молча пропускаем."""
+    entry = _cloud_entry(hass)
+    if entry is None:
+        return None
+    settings = merged_settings(entry.data, entry.options)
+    from .client import request_completion
+    from .intents import parse_calls, system_prompt
+
+    try:
+        message = await request_completion(
+            hass,
+            settings[CONF_PROVIDER],
+            settings[CONF_BASE_URL],
+            settings[CONF_API_KEY],
+            settings[CONF_MODEL],
+            [
+                {"role": "system", "content": system_prompt(entities)},
+                {"role": "user", "content": phrase},
+            ],
+            None,
+            temperature=0.0,
+            max_tokens=256,
+        )
+    except Exception as err:  # noqa: BLE001 - нет сети или ключа: просто не проверяем
+        LOGGER.debug("облачная проверка недоступна: %s", err)
+        return None
+    message = message.get("choices", [{}])[0].get("message", {}) if message else {}
+    calls = [
+        (call["function"]["name"], json.loads(call["function"]["arguments"]))
+        for call in message.get("tool_calls") or []
+        if call.get("function")
+    ]
+    if not calls:
+        calls = [(item.name, item.arguments) for item in parse_calls(str(message.get("content") or ""))]
+    return calls or None
+
+
 async def async_review_learned(hass: HomeAssistant) -> dict:
     """Один проход по выученному: удалить мусор, починить расхождения."""
     from . import async_get_learned, async_save_learned
 
     rules = await async_get_learned(hass)
+    if not rules.rules():
+        LOGGER.debug("проверка выученного: список пуст")
+        return {"checked": 0, "fixed": [], "doubted": [], "dropped": 0}
+    if _local_entry(hass) is None and _cloud_entry(hass) is None:
+        LOGGER.debug("проверка выученного: нет ни локальной, ни облачной модели — пропускаю")
+        return {"skipped": "no model"}
     entities = entities_of(hass)
     known = [item.entity_id for item in entities]
 

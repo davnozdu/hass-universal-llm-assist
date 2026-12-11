@@ -199,6 +199,16 @@
     },
     "abort": {
       "invalid_voice": "Invalid voice."
+    },
+    "learned_review": {
+      "title": "Review learned commands",
+      "description": "How often to re-check learned phrases against the model and fix mismatches. Weekly by default; skipped quietly when there is no network or API key.",
+      "data": {
+        "learned_review": "Schedule"
+      },
+      "data_description": {
+        "learned_review": "off — never, daily — once a day, weekly — once a week"
+      }
     }
   },
   "selector": {
@@ -214,6 +224,13 @@
       "options": {
         "accurate": "Accurate",
         "fast": "Fast"
+      }
+    },
+    "learned_review": {
+      "options": {
+        "off": "never",
+        "daily": "once a day",
+        "weekly": "once a week"
       }
     }
   }
