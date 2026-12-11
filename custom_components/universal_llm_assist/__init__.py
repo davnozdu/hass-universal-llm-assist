@@ -181,7 +181,8 @@ def _schedule_learned_review(hass: HomeAssistant, entry: ConfigEntry) -> None:
     settings = merged_settings(entry.data, entry.options)
     choice = settings.get(CONF_LEARNED_REVIEW, "weekly")
     hours = {"daily": 24, "weekly": 168}.get(str(choice))
-    if not hours:
+    state = hass.data.setdefault(DOMAIN, {})
+    if not hours or state.get("learned_review_scheduled"):
         return
 
     from datetime import timedelta
@@ -198,6 +199,7 @@ def _schedule_learned_review(hass: HomeAssistant, entry: ConfigEntry) -> None:
         entry.async_on_unload(
             async_track_time_interval(hass, _run, timedelta(hours=hours))
         )
+        state["learned_review_scheduled"] = True
         LOGGER.warning("Проверка выученных команд включена: каждые %s ч", hours)
 
     if hass.is_running:
@@ -244,18 +246,22 @@ async def _async_wait_started(hass: HomeAssistant) -> None:
     from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 
     done = asyncio.Event()
+    fired = False
 
     @callback
     def _started(_event) -> None:
+        nonlocal fired
+        fired = True
         done.set()
 
-    unsub = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _started)
+    remove = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _started)
     try:
         await asyncio.wait_for(done.wait(), timeout=300)
     except TimeoutError:
         LOGGER.warning("Home Assistant did not finish starting; priming the model anyway")
     finally:
-        unsub()
+        if not fired:
+            remove()
 
 
 async def _async_prime_model(
@@ -286,7 +292,7 @@ async def _async_prime_model(
         )
         await client.async_chat(server.url, system_prompt(entities), "включи свет в зале")
     except Exception as err:  # noqa: BLE001 - warm-up must never break the setup
-        LOGGER.warning("Local intent warm-up skipped: %s", err)
+        LOGGER.warning("Local intent warm-up skipped: %s", err, exc_info=True)
         return
     LOGGER.warning("Local intent model is primed with %d entities", len(entities))
 
