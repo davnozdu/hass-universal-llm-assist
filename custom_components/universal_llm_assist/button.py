@@ -14,7 +14,15 @@ from .review import async_review_learned, async_reset_learned
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
-    """Две кнопки: сброс и проверка выученного."""
+    """Две кнопки: сброс и проверка выученного.
+
+    Одна пара на инстанс: у интеграции может быть несколько записей, а хранилище
+    выученного общее — дублировать кнопки незачем.
+    """
+    state = hass.data.setdefault(DOMAIN, {})
+    if state.get("learned_buttons"):
+        return
+    state["learned_buttons"] = True
     async_add_entities(
         [
             LearnedResetButton(hass, entry),
