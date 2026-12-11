@@ -126,6 +126,10 @@ EXTRA_ALIASES = {
 }
 
 
+# Слова, которые не выделяют конкретный прибор: по одному «свет» нельзя понять, какая лампа.
+GENERIC = {"свет", "лампа", "лампы", "люстра", "освещение", "светильник"}
+
+
 def aliases(entity: Entity) -> list[str]:
     """Все слова, по которым человек может назвать это устройство."""
     words: list[str] = []
@@ -135,7 +139,10 @@ def aliases(entity: Entity) -> list[str]:
     for token in re.split(r"[_0-9]+", slug):
         if not token or token in ("unknown", "home", "assistant", "voice"):
             continue
-        words.append(TRANSLIT.get(token, token))
+        word = TRANSLIT.get(token, token)
+        if word in GENERIC:
+            continue
+        words.append(word)
     for key, extra in EXTRA_ALIASES.items():
         if key in slug:
             words.extend(extra)
@@ -284,6 +291,12 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
     domain = "light" if "свет" in text else None
     target = pick(text, entities, domain or "light") or pick(text, entities)
     if target is None:
+        # «выключи свет» без комнаты — это весь свет в доме, как в самом Home Assistant
+        if domain == "light":
+            arguments = {"entity_id": "all", "area": "дом", "domain": "light", "service": service}
+            if delay:
+                arguments["delay_min"] = delay
+            return [Action("set_device_state", arguments)]
         return None
     arguments = {"entity_id": target.entity_id, "service": service}
     if delay:
