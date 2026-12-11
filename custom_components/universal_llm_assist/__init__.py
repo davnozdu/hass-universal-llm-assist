@@ -66,7 +66,7 @@ async def async_start_llama(
     except LlamaError as err:
         LOGGER.error("Local intent model did not start: %s", err)
         return None
-    LOGGER.info("Local intent model is ready on %s", server.url)
+    LOGGER.warning("Local intent model is ready on %s", server.url)
     return server
 
 
@@ -142,12 +142,12 @@ async def _async_prime_model(
     )
     try:
         entities = entities_of(hass)
-        LOGGER.info("Priming the local intent model with %d entities", len(entities))
+        LOGGER.warning("Priming the local intent model with %d entities", len(entities))
         await client.async_chat(server.url, system_prompt(entities), "включи свет в зале")
     except Exception as err:  # noqa: BLE001 - warm-up must never break the setup
         LOGGER.warning("Local intent warm-up skipped: %s", err)
         return
-    LOGGER.info("Local intent model is primed with %d entities", len(entities))
+    LOGGER.warning("Local intent model is primed with %d entities", len(entities))
 
 
 async def async_update_options(hass: HomeAssistant, entry: ConfigEntry) -> None:
