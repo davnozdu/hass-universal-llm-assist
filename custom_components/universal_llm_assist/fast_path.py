@@ -271,6 +271,9 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
         target = pick(text, entities)
         if target is not None:
             return [Action("get_device_status", {"entity_id": target.entity_id})]
+        # «где горит свет», «какие лампы включены» — спрашивают про весь дом
+        if any(word in text for word in ("свет", "лампа", "лампы", "лампоч", "освещение", "горит", "горят")):
+            return [Action("get_device_status", {"area": "дом", "domain": "light", "state": "on"})]
         return None
 
     service = None
