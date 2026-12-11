@@ -14,10 +14,12 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
     CONF_LEARNED_REVIEW,
+    CONF_LOCAL_GPU,
     CONF_LOCAL_MODEL,
     CONF_LOCAL_TIMEOUT,
     CONF_PROVIDER,
     DOMAIN,
+    LOCAL_GPU_LAYERS,
     LOCAL_PROVIDER,
 )
 from .engine import EngineError, binary_path, optional_binary, vulkan_env
