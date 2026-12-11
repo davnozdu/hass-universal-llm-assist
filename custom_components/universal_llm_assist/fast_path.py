@@ -274,6 +274,34 @@ def choose(phrase: str, candidates: Sequence[Entity]) -> Entity | None:
     return top[0] if best > 0 and len(top) == 1 else None
 
 
+# Служебные переключатели внутри устройства: их не просят голосом.
+SERVICE_SWITCH_WORDS = (
+    "блокировка",
+    "child lock",
+    "childlock",
+    "светодиод",
+    "индикатор",
+    "disable led",
+    "led disable",
+    "перезагруз",
+    "reboot",
+    "сброс",
+    "reset",
+    "обновлен",
+    "update",
+    "firmware",
+    "прошивк",
+)
+
+
+def is_service_switch(entity: Entity) -> bool:
+    """«Ikea спальня Блокировка от детей» — настройка, а не устройство."""
+    if entity.domain not in ("switch", "button", "select", "number"):
+        return False
+    haystack = f"{entity.entity_id} {entity.name}".lower()
+    return any(word in haystack for word in SERVICE_SWITCH_WORDS)
+
+
 # Домены, у которых комната обычно не задана: «телевизор в зале» — это телевизор.
 SOFT_PLACE_DOMAINS = frozenset({"media_player", "script", "scene", "remote", "camera"})
 
@@ -288,6 +316,7 @@ def tie_candidates(
         pool = [entity for entity in entities if entity.domain in CONTROLLABLE]
     else:
         pool = [entity for entity in entities if entity.domain == domain]
+    pool = [entity for entity in pool if not is_service_switch(entity)]
     if not pool:
         return None, []
 
@@ -358,6 +387,12 @@ def tie_candidates(
             return None, top
         return None, []
     winner = top[0]
+
+    # Правила выбрали одно, модель уверенно — другое: покажем оба и спросим.
+    allowed = [entity for entity in pool if not domain or entity.domain == domain]
+    guess = statistical_selector().choose(phrase, allowed)
+    if guess is not None and guess.entity_id != winner.entity_id:
+        return None, [winner, guess]
 
     # Фраза назвала слово, которое объясняет другой прибор, а победитель — нет:
     # «телевизор Sony» не должен уехать на первый попавшийся телевизор.
