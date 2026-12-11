@@ -1,0 +1,122 @@
+"""Явное подтверждение команды: что считать отказом и как откатить сделанное.
+
+Здесь только чистые функции — без Home Assistant и без сети, чтобы их можно было
+проверять тестами и переиспользовать.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+AFFIRM_WORDS = frozenset({"да", "ага", "угу", "верно", "правильно", "точно", "хорошо", "окей", "ок"})
+NEGATION_WORDS = frozenset(
+    {"нет", "не", "то", "так", "это", "неправильно", "неверно", "отмена", "отмени", "стоп", "неверный"}
+)
+# Слова-связки, которые ничего не значат: «да, всё верно» = «да».
+FILLERS = frozenset({"все", "это", "так", "оно", "та", "же", "ну", "пожалуйста", "спасибо"})
+
+
+def _words(text: str) -> list[str]:
+    cleaned = (
+        str(text or "")
+        .lower()
+        .replace("ё", "е")
+        .replace(",", " ")
+        .replace(".", " ")
+        .replace("!", " ")
+        .replace("?", " ")
+    )
+    return [word for word in cleaned.split() if word]
+
+
+def is_affirmation(text: str) -> bool:
+    """«Да», «да, правильно», «верно» — ответ на «Верно?».
+
+    Допускаются только эти формы: любая другая фраза — не ответ на вопрос.
+    """
+    words = [word for word in _words(text) if word not in FILLERS]
+    if not words:
+        return False
+    if words[0] not in AFFIRM_WORDS:
+        return False
+    return all(word in AFFIRM_WORDS or word in FILLERS for word in words[1:])
+
+
+def is_negation(text: str) -> bool:
+    """«Нет», «нет, неправильно», «не то» — команда выполнилась неверно."""
+    words = [word for word in _words(text) if word not in FILLERS]
+    if not words:
+        return False
+    if words[0] not in NEGATION_WORDS:
+        return False
+    return all(word in NEGATION_WORDS or word in FILLERS for word in words[1:])
+
+
+def snapshot_states(hass: Any, actions: Sequence[Any]) -> list[dict[str, Any]]:
+    """Запомнить состояние приборов до вызова: без этого откат невозможен."""
+    seen: set[str] = set()
+    result: list[dict[str, Any]] = []
+    for action in actions:
+        arguments = getattr(action, "arguments", {}) or {}
+        ids: list[str] = []
+        for key in ("entity_id", "entity_ids"):
+            value = arguments.get(key)
+            if isinstance(value, str):
+                ids.append(value)
+            elif isinstance(value, (list, tuple)):
+                ids.extend(str(item) for item in value)
+        for entity_id in ids:
+            if entity_id in seen or "." not in entity_id:
+                continue
+            seen.add(entity_id)
+            state = hass.states.get(entity_id)
+            if state is None:
+                continue
+            result.append(
+                {
+                    "entity_id": entity_id,
+                    "state": state.state,
+                    "brightness": state.attributes.get("brightness"),
+                    "volume": state.attributes.get("volume_level"),
+                    "temperature": state.attributes.get("temperature"),
+                }
+            )
+    return result
+
+
+def rollback_calls(
+    snapshot: Sequence[Mapping[str, Any]],
+) -> list[tuple[str, str, dict[str, Any]]]:
+    """Обратные вызовы: включённое выключить, громкость и температуру — вернуть."""
+    calls: list[tuple[str, str, dict[str, Any]]] = []
+    for item in snapshot:
+        entity_id = str(item.get("entity_id") or "")
+        if "." not in entity_id:
+            continue
+        domain = entity_id.split(".", 1)[0]
+        state = str(item.get("state") or "")
+        base: dict[str, Any] = {"entity_id": entity_id}
+        if domain in ("light", "switch", "fan", "input_boolean"):
+            if state == "on":
+                brightness = item.get("brightness")
+                if isinstance(brightness, int) and domain == "light":
+                    base["brightness"] = brightness
+                calls.append((domain, "turn_on", base))
+            else:
+                calls.append((domain, "turn_off", base))
+        elif domain == "media_player":
+            volume = item.get("volume")
+            if isinstance(volume, (int, float)):
+                calls.append((domain, "volume_set", {**base, "volume_level": float(volume)}))
+            if state == "playing":
+                calls.append((domain, "media_play", base))
+            elif state in ("paused", "idle"):
+                calls.append((domain, "media_pause", base))
+        elif domain == "climate":
+            temperature = item.get("temperature")
+            if isinstance(temperature, (int, float)):
+                calls.append(
+                    (domain, "set_temperature", {**base, "temperature": float(temperature)})
+                )
+    return calls

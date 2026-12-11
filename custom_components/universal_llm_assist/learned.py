@@ -1,0 +1,363 @@
+"""Самообучение быстрых команд.
+
+Если одна и та же фраза снова и снова уходит в модель (локальную или облачную) и модель
+каждый раз отвечает одинаковым вызовом, который успешно выполняется, фраза попадает
+в список кандидатов. Дальше решает осторожность:
+
+* чтение состояния (get_device_status) включается само — ошибиться нечем;
+* всё, что меняет дом (свет, шторы, сценарии), ждёт подтверждения человеком:
+  сервис `universal_llm_assist.learned` с действием `approve`.
+
+Пока правило не подтверждено, оно не влияет ни на что. Правило, которое ссылается
+на исчезнувшую сущность, не применяется — фраза уходит в модель как раньше.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any, Iterable, Mapping, Sequence
+
+# Действия, которые ничего не меняют в доме: их можно выучить без спроса.
+READ_ONLY = frozenset({"get_device_status"})
+# Сколько раз фраза должна повториться, чтобы стать кандидатом.
+THRESHOLD = 3
+# Потолок, чтобы файл не рос бесконечно.
+MAX_RULES = 500
+
+
+# Слова, по которым видно, о каком доме идёт речь. Если фраза говорит про свет,
+# а модель отвечает про датчик — это ошибка модели, и учить её нельзя.
+DOMAIN_WORDS = {
+    "light": ("свет", "ламп", "люстр", "освещ", "лент", "ночник"),
+    "media_player": ("телевизор", "телик", "тв", "колонк", "музык", "приставк", "плеер"),
+    "switch": ("розетк", "чайник", "котел", "обогрев", "вентилятор"),
+    "cover": ("штор", "жалюзи", "занавес"),
+    "climate": ("кондиционер", "климат", "теплый пол"),
+    "script": ("сценарий", "скрипт"),
+    "scene": ("сцена", "сцену"),
+    "sensor": ("влажн", "температур", "градус", "датчик", "co2", "углекисл", "сыро", "сухо", "сухой"),
+}
+SENSOR_KINDS = {
+    "humidity": ("влажн", "humid", "сыро", "сухо", "сух"),
+    "temperature": ("температур", "градус", "temp"),
+    "carbon_dioxide": ("углекисл", "co2", "со2", "carbon"),
+}
+
+
+def is_risky_phrase(phrase: str) -> bool:
+    """Отрицание, условие, время («не включай», «завтра», «кроме»): такие фразы не учим и не повторяем из кэша."""
+    from .fast_path import _doubtful, normalize
+
+    return _doubtful(normalize(phrase))
+
+
+def looks_plausible(phrase: str, actions: Iterable[Sequence[Any]], known: Iterable[str]) -> bool:
+    """Похоже ли, что вызов вообще про эту фразу.
+
+    Повтор три раза подряд ничего не доказывает: модель может трижды одинаково ошибиться.
+    Поэтому сверяем домен из фразы с доменом прибора в вызове, а для датчиков — ещё и тип.
+    """
+    if is_risky_phrase(phrase):
+        return False
+    text = phrase_key(phrase)
+    wanted = {
+        domain
+        for domain, words in DOMAIN_WORDS.items()
+        if any(word in text for word in words)
+    }
+    if not wanted:
+        return True
+    ids = dict.fromkeys(known)
+    for _, arguments in actions:
+        entity_id = arguments.get("entity_id") or arguments.get("script_id") or arguments.get("scene_id")
+        if not entity_id or entity_id in ("all", "last"):
+            continue
+        domain = str(entity_id).split(".")[0]
+        if domain in wanted:
+            if domain != "sensor":
+                return True
+            kinds = {
+                kind
+                for kind, words in SENSOR_KINDS.items()
+                if any(word in text for word in words)
+            }
+            if not kinds:
+                return True
+            haystack = str(entity_id).lower()
+            if any(kind in haystack for kind in kinds):
+                return True
+            return False  # спросили температуру, а модель ответила другим датчиком — учить нельзя
+        return False
+    return True
+
+
+def duplicate_keys(rules: Iterable[Mapping[str, Any]]) -> list[str]:
+    """Ключи правил, которые дублируют другое правило того же содержания.
+
+    Два правила с одинаковыми вызовами и почти одинаковой фразой («включи свет в зале»
+    и «включи, пожалуйста, свет в зале») — это один и тот же кэш, просто записанный
+    дважды. Оставляем то, где фраза полнее и счётчик больше, остальное — на удаление.
+    """
+    by_key = {phrase_key(str(rule["phrase"])): rule for rule in rules}
+    groups: dict[tuple, list[str]] = {}
+    for key, rule in by_key.items():
+        actions = tuple(
+            (str(item[0]), tuple(sorted(dict(item[1]).items())))
+            for item in rule.get("actions") or []
+        )
+        if not actions:
+            continue
+        groups.setdefault(actions, []).append(key)
+
+    doomed: list[str] = []
+    for keys in groups.values():
+        if len(keys) < 2:
+            continue
+        words = {key: set(key.split()) for key in keys}
+        keepers: list[str] = []
+        counts = {key: int(by_key[key].get("count") or 0) for key in keys}
+        for key in sorted(keys, key=lambda item: (len(words[item]), -counts[item])):
+            if any(words[key] <= words[other] or words[other] <= words[key] for other in keepers):
+                doomed.append(key)
+            else:
+                keepers.append(key)
+    return doomed
+
+
+def phrase_key(text: str) -> str:
+    """Одинаковые по смыслу фразы должны совпадать: регистр, ё, пунктуация, пробелы."""
+    cleaned = text.lower().replace("ё", "е")
+    for mark in ".,!?;:—–-«»\"'()":
+        cleaned = cleaned.replace(mark, " ")
+    return " ".join(cleaned.split())
+
+
+def actions_key(actions: Iterable[Sequence[Any]]) -> str:
+    """Устойчивый отпечаток набора вызовов, чтобы сравнивать ответы модели."""
+    parts: list[str] = []
+    for item in actions:
+        name, arguments = item[0], item[1]
+        args = ",".join(f"{key}={arguments[key]!r}" for key in sorted(arguments))
+        parts.append(f"{name}({args})")
+    return " | ".join(parts)
+
+
+class LearnedRules:
+    """Хранилище выученных фраз. Без Home Assistant: чистые данные и правила."""
+
+    def __init__(self, data: dict[str, Any] | None = None) -> None:
+        self._rules: dict[str, dict[str, Any]] = dict(data or {})
+        self.dirty = False
+
+    # --- данные -------------------------------------------------------
+    def as_dict(self) -> dict[str, Any]:
+        return self._rules
+
+    def rules(self, status: str | None = None) -> list[dict[str, Any]]:
+        items = list(self._rules.values())
+        if status is not None:
+            items = [item for item in items if item["status"] == status]
+        return sorted(items, key=lambda item: (-item["count"], item["phrase"]))
+
+    # --- обучение -----------------------------------------------------
+    def record(
+        self,
+        phrase: str,
+        actions: Sequence[Sequence[Any]],
+        known_entities: Iterable[str],
+    ) -> str | None:
+        """Запомнить удачный вызов модели. Возвращает статус правила, если что-то изменилось."""
+        if not actions:
+            return None
+        if not self._entities_ok(actions, known_entities):
+            return None
+        if not looks_plausible(phrase, actions, known_entities):
+            return None
+        key = phrase_key(phrase)
+        if len(key.split()) < 2:
+            return None
+        signature = actions_key(actions)
+        rule = self._rules.get(key)
+        now = time.time()
+        if rule is None:
+            rule = {
+                "phrase": phrase,
+                "actions": [[item[0], dict(item[1])] for item in actions],
+                "signature": signature,
+                "count": 1,
+                "status": "watching",
+                "first_seen": now,
+                "last_seen": now,
+            }
+            self._rules[key] = rule
+            self._trim()
+            self.dirty = True
+            return "watching"
+        rule["last_seen"] = now
+        if rule["signature"] != signature:
+            # Модель отвечает по-разному — учить нечему, счётчик начинается заново.
+            rule["actions"] = [[item[0], dict(item[1])] for item in actions]
+            rule["signature"] = signature
+            rule["count"] = 1
+            rule["status"] = "watching"
+            self.dirty = True
+            return "watching"
+        rule["count"] += 1
+        if rule["count"] >= THRESHOLD and rule["status"] == "watching":
+            read_only = all(item[0] in READ_ONLY for item in rule["actions"])
+            rule["status"] = "active" if read_only else "pending"
+            self.dirty = True
+            return rule["status"]
+        return None
+
+    def confirm(
+        self,
+        phrase: str,
+        actions: Sequence[Sequence[Any]],
+        known_entities: Iterable[str],
+    ) -> str | None:
+        """Человек сказал «верно»: три подтверждения — и правило работает.
+
+        Отличается от `record` тем, что не требует отдельного сервиса-подтверждения:
+        за правильность поручился сам хозяин дома, а не совпадение с именем прибора.
+        """
+        status = self.record(phrase, actions, known_entities)
+        key = phrase_key(phrase)
+        rule = self._rules.get(key)
+        if rule is not None and rule["count"] >= THRESHOLD and rule["status"] != "active":
+            rule["status"] = "active"
+            self.dirty = True
+            return "active"
+        return status
+
+    def unconfirm(self, phrase: str) -> str | None:
+        """Сказали «нет»: снять одно подтверждение (его записали заранее, как «молчание»)."""
+        rule = self._rules.get(phrase_key(phrase))
+        if rule is None:
+            return None
+        rule["count"] = max(0, int(rule.get("count", 1)) - 1)
+        if rule["status"] == "active" and rule["count"] < THRESHOLD:
+            rule["status"] = "watching"
+        self.dirty = True
+        return str(rule["status"])
+
+    def clear(self) -> int:
+        """Сбросить всё выученное и начать с чистого листа."""
+        count = len(self._rules)
+        self._rules.clear()
+        self.dirty = count > 0
+        return count
+
+    def drop_invalid(self, known_entities: Iterable[str]) -> int:
+        """Убрать правила, которые ссылаются на исчезнувшие сущности."""
+        ids = set(known_entities)
+        gone = [
+            key
+            for key, rule in self._rules.items()
+            if not self._entities_ok([(item[0], item[1]) for item in rule["actions"]], ids)
+        ]
+        for key in gone:
+            del self._rules[key]
+        self.dirty = self.dirty or bool(gone)
+        return len(gone)
+
+    def replace(self, phrase: str, actions: Sequence[Sequence[Any]], active: bool) -> bool:
+        """Переписать правило свежим ответом модели: старый вызов был неверным."""
+        rule = self._rules.get(phrase_key(phrase))
+        if rule is None or not actions:
+            return False
+        signature = actions_key(actions)
+        if rule["signature"] == signature:
+            return False
+        rule["actions"] = [[item[0], dict(item[1])] for item in actions]
+        rule["signature"] = signature
+        rule["status"] = "active" if active else "pending"
+        rule["fixed_at"] = time.time()
+        self.dirty = True
+        return True
+
+    def approve(self, phrase: str) -> bool:
+        key = phrase_key(phrase)
+        rule = self._rules.get(key)
+        if rule is None:
+            return False
+        rule["status"] = "active"
+        self.dirty = True
+        return True
+
+    def search(self, query: str, status: str | None = None) -> list[dict[str, Any]]:
+        """Найти правила по куску фразы, имени прибора или вызова.
+
+        Нужно, чтобы в панели можно было отыскать команду, которая срабатывает неверно,
+        и удалить именно её.
+        """
+        needle = " ".join(str(query or "").lower().split())
+        items = self.rules(status)
+        if not needle:
+            return items
+        found: list[dict[str, Any]] = []
+        for item in items:
+            haystack = " ".join(
+                [
+                    str(item.get("phrase") or ""),
+                    actions_key(item.get("actions") or []),
+                    " ".join(
+                        str(arguments.get("entity_id") or "")
+                        for _, arguments in (item.get("actions") or [])
+                    ),
+                ]
+            ).lower()
+            if needle in haystack:
+                found.append(item)
+        return found
+
+    def forget_keys(self, keys: Iterable[str]) -> int:
+        """Удалить правила по нормализованным ключам."""
+        removed = 0
+        for key in keys:
+            if self._rules.pop(key, None) is not None:
+                removed += 1
+        return removed
+
+    def drop_duplicates(self) -> int:
+        """Убрать правила-близнецы: тот же вызов, та же фраза другими словами."""
+        return self.forget_keys(duplicate_keys(self._rules.values()))
+
+    def forget(self, phrase: str) -> bool:
+        key = phrase_key(phrase)
+        if key not in self._rules:
+            return False
+        del self._rules[key]
+        self.dirty = True
+        return True
+
+    # --- применение ---------------------------------------------------
+    def lookup(self, phrase: str, known_entities: Iterable[str]) -> list[tuple[str, dict]] | None:
+        """Готовые вызовы, если фраза выучена и правило безопасно применить."""
+        rule = self._rules.get(phrase_key(phrase))
+        if rule is None or rule["status"] != "active" or is_risky_phrase(phrase):
+            return None
+        actions = [(item[0], dict(item[1])) for item in rule["actions"]]
+        if not self._entities_ok(actions, known_entities):
+            return None
+        return actions
+
+    # --- служебное ----------------------------------------------------
+    @staticmethod
+    def _entities_ok(actions: Iterable[Sequence[Any]], known: Iterable[str]) -> bool:
+        ids = set(known)
+        for _, arguments in actions:
+            for name in ("entity_id", "script_id", "scene_id"):
+                value = arguments.get(name)
+                if value in (None, "all", "last"):
+                    continue
+                if value not in ids:
+                    return False
+        return True
+
+    def _trim(self) -> None:
+        if len(self._rules) <= MAX_RULES:
+            return
+        ordered = sorted(self._rules.items(), key=lambda item: item[1]["last_seen"])
+        for key, _ in ordered[: len(self._rules) - MAX_RULES]:
+            del self._rules[key]

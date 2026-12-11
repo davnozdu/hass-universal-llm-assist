@@ -63,4 +63,15 @@ MODEL_TTS = ModelFile(
     "647c2a1aef7c6cde973f91b61c79ef05a0917489ba5b4c57b82229b3657ebfd1",
     "1efe0e1c89a1e462bb19128898927e740fbf7143e6bc878824dc200ac18e2e07",
 )
+MODEL_INTENT = ModelFile(
+    "functiongemma-ha-ru-q8_0.gguf",
+    # Обученная на реальных устройствах модель (ночной прогон). Архив на models-v1 появится позже,
+    # и проверка ниже пропускает скачивание, если хэш распакованной модели совпал.
+    "",
+    "1356a5592c8944a2f244ad6d881ffa49435ae7dc020d08eac27d76b1baa1ddab",
+)
 MODELS = (MODEL_ASR, MODEL_VAD, MODEL_TTS)
+INTENT_MODELS = (MODEL_INTENT,)
+INTENT_BINARY = "llama-server"
+# Отдельная сборка того же сервера с Vulkan: кладётся рядом, в релиз не входит.
+INTENT_BINARY_VULKAN = "llama-server-vulkan"

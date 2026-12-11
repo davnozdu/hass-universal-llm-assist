@@ -1,5 +1,6 @@
 """Conversation agent for Ollama Cloud, DeepSeek, Groq, and Gemini."""
 
+import logging
 from typing import Literal
 
 from homeassistant.components import conversation
@@ -7,11 +8,19 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_API_KEY, CONF_PROMPT, MATCH_ALL
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers import intent as intent_helper
 from homeassistant.helpers import llm
 from homeassistant.exceptions import HomeAssistantError
 
 from .client import assistant_content, completion_messages, completion_tools, request_completion
 from .const import (
+    CONF_LOCAL_FALLBACK,
+    CONF_LOCAL_FALLBACK_ENTRY,
+    CONF_CONFIRM_WINDOW,
+    CONF_LOCAL_CONFIRM,
+    CONF_LOCAL_FAST,
+    CONF_LOCAL_MODEL,
+    CONF_LOCAL_TIMEOUT,
     CONF_BASE_URL,
     CONF_CONTROL,
     CONF_MAX_TOKENS,
@@ -23,9 +32,43 @@ from .const import (
     DEFAULT_PROMPT,
     DOMAIN,
 )
+from .const import (
+    CONF_LOCAL_BUDGET,
+    CONFIRM_WINDOW,
+    LOCAL_BUDGET,
+    LOCAL_MODEL_NAME,
+    LOCAL_PROVIDER,
+    LOCAL_TIMEOUT,
+)
+from .budget import clamp_budget
+from .intent_agent import IntentSettings, LocalIntentHandler
 from .settings import merged_settings
+from . import local_llama
 
+LOGGER = logging.getLogger(__name__)
 MAX_TOOL_ITERATIONS = 8
+
+
+def escalation_settings(
+    hass: HomeAssistant, entry: ConfigEntry, settings: dict
+) -> dict | None:
+    """Settings of the cloud agent that takes over when the local model is unsure.
+
+    Escalation is opt-in: without the switch, or without a configured cloud entry with a
+    key, the local agent simply answers that it did not understand.
+    """
+    if not settings.get(CONF_LOCAL_FALLBACK):
+        return None
+    target_id = settings.get(CONF_LOCAL_FALLBACK_ENTRY)
+    if not target_id or target_id == entry.entry_id:
+        return None
+    target = hass.config_entries.async_get_entry(target_id)
+    if target is None or target.domain != DOMAIN or target.disabled_by is not None:
+        return None
+    merged = merged_settings(target.data, target.options)
+    if merged.get(CONF_PROVIDER) in (None, LOCAL_PROVIDER) or not merged.get(CONF_API_KEY):
+        return None
+    return merged
 
 
 async def async_setup_entry(
@@ -35,6 +78,11 @@ async def async_setup_entry(
 ) -> None:
     """Create one Assist agent for this provider entry."""
     async_add_entities([UniversalLLMConversation(entry)])
+
+
+# Обработчик на запись интеграции: в нём память диалога, и она должна переживать
+# отдельные фразы. Рядом — настройки, при которых он собран.
+_LOCAL_HANDLERS: dict[str, tuple[LocalIntentHandler, tuple]] = {}
 
 
 class UniversalLLMConversation(
@@ -67,6 +115,70 @@ class UniversalLLMConversation(
         chat_log: conversation.ChatLog,
     ) -> conversation.ConversationResult:
         settings = merged_settings(self.entry.data, self.entry.options)
+
+        if settings.get(CONF_PROVIDER) == LOCAL_PROVIDER:
+            # The local model speaks its own call format and needs no chat log tools.
+            from . import async_get_learned, async_save_learned  # локальный импорт без циклов
+
+            # Обработчик живёт вместе с сущностью: в нём память диалога («второй»,
+            # «включи его ещё раз»). Новый экземпляр на каждую фразу эту память терял.
+            key = (
+                str(settings.get(CONF_LOCAL_MODEL, LOCAL_MODEL_NAME)),
+                int(settings.get(CONF_LOCAL_TIMEOUT, LOCAL_TIMEOUT)),
+                bool(settings.get(CONF_LOCAL_FAST, True)),
+                clamp_budget(settings.get(CONF_LOCAL_BUDGET, LOCAL_BUDGET)),
+                bool(settings.get(CONF_LOCAL_CONFIRM, False)),
+                float(settings.get(CONF_CONFIRM_WINDOW, CONFIRM_WINDOW)),
+            )
+            cached = _LOCAL_HANDLERS.get(self.entry.entry_id)
+            handler = cached[0] if cached and cached[1] == key else None
+            if handler is None:
+                handler = LocalIntentHandler(
+                    self.hass,
+                    local_llama(self.hass, self.entry.entry_id),
+                    IntentSettings(
+                        model=key[0],
+                        timeout=key[1],
+                        fast=key[2],
+                        budget=key[3],
+                        confirm=key[4],
+                        confirm_window=key[5],
+                    ),
+                    learned=await async_get_learned(self.hass),
+                    on_learned=lambda: async_save_learned(self.hass),
+                )
+                _LOCAL_HANDLERS[self.entry.entry_id] = (handler, key)
+            else:
+                handler.refresh_learned(await async_get_learned(self.hass))
+            local_result = await handler.async_handle(user_input)
+            if local_result is not None:
+                return local_result
+            escalation = escalation_settings(self.hass, self.entry, settings)
+            if escalation is None:
+                response = intent_helper.IntentResponse(language=user_input.language)
+                response.async_set_speech("Не понял команду.")
+                return conversation.ConversationResult(
+                    response=response,
+                    conversation_id=user_input.conversation_id,
+                    continue_conversation=False,
+                )
+            LOGGER.debug("local model is unsure, escalating to %s", escalation.get(CONF_PROVIDER))
+            before = handler.controllable_states()
+            result = await self._async_cloud(user_input, chat_log, escalation)
+            await handler.async_note_escalation(user_input, before, result)
+            return result
+        # Облачная запись отвечает сама: без этой ветки обработчик возвращал None,
+        # и HTTP-API разговора падал с 500 вместо ответа.
+        return await self._async_cloud(user_input, chat_log, settings)
+
+
+    async def _async_cloud(
+        self,
+        user_input: conversation.ConversationInput,
+        chat_log: conversation.ChatLog,
+        settings: dict,
+    ) -> conversation.ConversationResult:
+        """Обычный путь: облачная модель с инструментами Home Assistant."""
         try:
             await chat_log.async_provide_llm_data(
                 user_input.as_llm_context(DOMAIN),

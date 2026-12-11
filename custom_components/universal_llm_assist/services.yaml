@@ -1,0 +1,26 @@
+learned:
+  name: Выученные команды
+  description: >-
+    Показать, подтвердить или забыть фразы, которые модуль выучил сам по повторяющимся
+    удачным ответам модели. Пока команда не подтверждена, она не применяется.
+  fields:
+    action:
+      name: Действие
+      description: >-
+        list — показать выученное, approve — включить фразу, forget — удалить одну фразу,
+        reset — забыть всё, review — прогнать через модель и починить
+      required: true
+      selector:
+        select:
+          options:
+            - list
+            - approve
+            - forget
+            - reset
+            - review
+    phrase:
+      name: Фраза
+      description: Фраза как её произносят (для approve и forget)
+      example: включи свет в зале
+      selector:
+        text:

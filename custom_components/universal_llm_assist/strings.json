@@ -4,7 +4,7 @@
     "step": {
       "user": {
         "title": "Connect an LLM provider",
-        "description": "Choose a provider and enter its API key. Leave the URL empty to use the official endpoint.",
+        "description": "Choose a provider and enter its API key. Leave the URL empty to use the official endpoint. Local FunctionGemma runs on this machine: no key and no internet needed.",
         "data": {
           "provider": "Provider",
           "name": "Assistant name",
@@ -173,6 +173,45 @@
           "local_speed": "1 is normal speed.",
           "local_threads": "CPU cores used for recognition and speech."
         }
+      },
+      "local_escalation": {
+        "title": "Send difficult requests to the cloud",
+        "description": "Simple commands and everything the local model understands stay on this machine. When the local model is not sure, the request goes to the cloud agent you pick here as the last resort.",
+        "data": {
+          "local_cloud_fallback": "Send difficult requests to the cloud",
+          "local_cloud_fallback_entry": "Cloud agent (last resort)"
+        },
+        "data_description": {
+          "local_cloud_fallback_entry": "Simple commands and everything the local model understands stay on this machine. When the local model is not sure, the request goes to the cloud agent you pick here as the last resort."
+        }
+      },
+      "local_budget": {
+        "title": "Answer budget, seconds",
+        "description": "How long to wait for the model on one phrase. Rules and learned commands answer instantly and are not affected. On a slow server the model takes 10–20 s — raise to 20–30; on a fast one keep 4–6 so the answer does not lag.",
+        "data": {
+          "local_intent_budget": "Budget, s"
+        }
+      },
+      "local_gpu": {
+        "title": "GPU for the model",
+        "description": "How many model layers to offload to the GPU. 0 — CPU only (default). Try 99 for the whole model. Requires llama-server-vulkan in /config/local_voice.",
+        "data": {
+          "local_gpu_layers": "GPU layers"
+        }
+      },
+      "local_confirm": {
+        "title": "Подтверждение команд",
+        "description": "На вопрос «Верно?» отвечайте только «да» или «нет»: «да, правильно» и «нет, неправильно» тоже годятся. Любая другая фраза в этот момент отбрасывается, молчание считается «да». После каждой выполненной команды ассистент спрашивает «Верно?». Если сказать «нет», действие откатывается и фраза идёт дальше по цепочке — модель, затем облако. Если «нет» не сказано, команда считается верной: после трёх подтверждений фраза попадает в кэш и отвечает мгновенно.",
+        "data": {
+          "local_confirm_explicit": "Спрашивать «верно?»"
+        }
+      },
+      "local_confirm_window": {
+        "title": "Сколько ждать ответа",
+        "description": "Окно, в котором «нет» считается ответом на вопрос «верно?». Через него уходит и распознавание речи, поэтому 2 секунды почти всегда промахиваются: 6 — разумный минимум для голосового конвейера.",
+        "data": {
+          "local_confirm_window": "Ожидание, с"
+        }
       }
     },
     "error": {
@@ -188,6 +227,19 @@
     },
     "abort": {
       "invalid_voice": "Invalid voice."
+    },
+    "learned_review": {
+      "title": "Review learned commands",
+      "description": "How often to re-check learned phrases against the model and fix mismatches. Weekly by default; skipped quietly when there is no network or API key.",
+      "data": {
+        "learned_review": "Schedule"
+      },
+      "data_description": {
+        "learned_review": "off — never, daily — once a day, weekly — once a week"
+      }
+    },
+    "menu": {
+      "local_gpu": "GPU (Vulkan)"
     }
   },
   "selector": {
@@ -203,6 +255,14 @@
       "options": {
         "accurate": "Accurate",
         "fast": "Fast"
+      }
+    },
+    "learned_review": {
+      "options": {
+        "off": "never",
+        "daily": "once a day",
+        "weekly": "once a week",
+        "monthly": "once a month"
       }
     }
   }

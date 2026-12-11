@@ -56,6 +56,10 @@ async def ensure_models(
     for model in models:
         if await hass.async_add_executor_job(model_ready, directory, model):
             continue
+        if not model.gz_sha256:
+            raise ModelError(
+                f"{model.name}: no published archive yet, put the file into {directory}"
+            )
         url = f"{RELEASE_URL}{model.name}.gz"
         gz_path = directory / f"{model.name}.gz.part"
         LOGGER.info("Downloading %s", url)

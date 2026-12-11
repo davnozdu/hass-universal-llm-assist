@@ -20,6 +20,24 @@ CONF_FISH_LANGUAGE = "fish_language"
 CONF_FISH_TEMPERATURE = "fish_temperature"
 CONF_FISH_TOP_P = "fish_top_p"
 CONF_FISH_EMOTION = "fish_emotion"
+CONF_LOCAL_MODEL = "local_intent_model"
+CONF_LOCAL_TIMEOUT = "local_intent_timeout"
+CONF_LOCAL_BUDGET = "local_intent_budget"
+# Слои, отданные видеокарте: 0 — только процессор. Ненулевое значение включает
+# второй движок (llama-server-vulkan) и передаётся в llama.cpp как -ngl.
+CONF_LOCAL_GPU = "local_gpu_layers"
+CONF_LOCAL_FAST = "local_intent_fast"
+# Явное подтверждение: после команды ассистент спрашивает «Верно?» и ждёт ответа.
+CONF_LOCAL_CONFIRM = "local_confirm_explicit"
+CONF_CONFIRM_WINDOW = "local_confirm_window"
+CONFIRM_WINDOW = 6.0
+CONF_LEARNED_REVIEW = "learned_review"
+LEARNED_REVIEW_OFF = "off"
+LEARNED_REVIEW_DAILY = "daily"
+LEARNED_REVIEW_WEEKLY = "weekly"
+LEARNED_REVIEW_MONTHLY = "monthly"
+CONF_LOCAL_FALLBACK = "local_cloud_fallback"
+CONF_LOCAL_FALLBACK_ENTRY = "local_cloud_fallback_entry"
 
 DEFAULT_MAX_TOKENS = 1024
 
@@ -33,6 +51,8 @@ PROVIDERS = {
         "gemini-3.8-flash",
     ),
     "custom": ("Other OpenAI-compatible API", "", ""),
+    # Runs on this machine: llama-server is started by the integration itself.
+    "local": ("Local FunctionGemma (this server)", "http://127.0.0.1", "functiongemma-ha-ru"),
 }
 
 DEFAULT_PROMPT = (
@@ -45,3 +65,11 @@ DEFAULT_PROMPT = (
     "or explain your reasoning unless asked. For a successful action say only a short "
     "confirmation, such as 'Готово' or 'Свет включён'."
 )
+
+LOCAL_PROVIDER = "local"
+LOCAL_MODEL_NAME = "functiongemma-ha-ru"
+LOCAL_TIMEOUT = 10
+# Сколько секунд ждём модель на одну фразу. Настройка: слабый сервер — больше.
+LOCAL_BUDGET = 3.0
+LOCAL_GPU_LAYERS = 0
+LOCAL_CONTEXT = 2048

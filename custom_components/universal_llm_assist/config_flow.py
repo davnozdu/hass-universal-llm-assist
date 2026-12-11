@@ -20,6 +20,7 @@ from homeassistant.helpers.selector import (
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
+    SelectSelectorMode,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
@@ -27,6 +28,26 @@ from homeassistant.helpers.selector import (
 
 from .client import fetch_models
 from .const import (
+    CONFIRM_WINDOW,
+    CONF_LEARNED_REVIEW,
+    CONF_LOCAL_BUDGET,
+    CONF_LOCAL_GPU,
+    LOCAL_GPU_LAYERS,
+    LOCAL_BUDGET,
+    LEARNED_REVIEW_DAILY,
+    LEARNED_REVIEW_OFF,
+    LEARNED_REVIEW_MONTHLY,
+    LEARNED_REVIEW_WEEKLY,
+    CONF_LOCAL_FALLBACK,
+    CONF_LOCAL_FALLBACK_ENTRY,
+    CONF_CONFIRM_WINDOW,
+    CONF_LOCAL_CONFIRM,
+    CONF_LOCAL_FAST,
+    CONF_LOCAL_MODEL,
+    CONF_LOCAL_TIMEOUT,
+    LOCAL_MODEL_NAME,
+    LOCAL_PROVIDER,
+    LOCAL_TIMEOUT,
     CONF_BASE_URL,
     CONF_AUTO_UPDATE,
     CONF_CONTROL,
@@ -51,6 +72,7 @@ from .const import (
 )
 from .fish import fetch_voices
 from .local_voice import clean_local_input, local_voice_schema
+from .local_voice_const import CONF_LOCAL_ENABLED
 from .numbers import parse_fish_speed
 from .preview import store_preview
 from .settings import merged_settings
@@ -136,10 +158,24 @@ class UniversalLLMAssistConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         if user_input is not None:
             provider = user_input[CONF_PROVIDER]
+            if provider == LOCAL_PROVIDER:
+                # The local model is started by the integration itself: no key, no model list.
+                return self.async_create_entry(
+                    title=(user_input.get(CONF_NAME) or "").strip() or PROVIDERS[provider][0],
+                    data={},
+                    options={
+                        CONF_PROVIDER: provider,
+                        CONF_CONTROL: True,
+                        CONF_LOCAL_MODEL: LOCAL_MODEL_NAME,
+                        CONF_LOCAL_TIMEOUT: LOCAL_TIMEOUT,
+                        CONF_LOCAL_FAST: True,
+                        CONF_LOCAL_ENABLED: True,
+                    },
+                )
             url = (user_input.get(CONF_BASE_URL) or PROVIDERS[provider][1]).strip()
             if not _valid_url(url):
                 errors[CONF_BASE_URL] = "invalid_url"
-            elif not user_input[CONF_API_KEY].strip():
+            elif not (user_input.get(CONF_API_KEY) or "").strip():
                 errors[CONF_API_KEY] = "required"
             else:
                 self._connection = {
@@ -160,7 +196,7 @@ class UniversalLLMAssistConfigFlow(ConfigFlow, domain=DOMAIN):
                     )
                 ),
                 vol.Required(CONF_NAME, default="Universal LLM Assist"): str,
-                vol.Required(CONF_API_KEY): TextSelector(
+                vol.Optional(CONF_API_KEY, default=""): TextSelector(
                     TextSelectorConfig(type=TextSelectorType.PASSWORD)
                 ),
                 vol.Optional(CONF_BASE_URL): TextSelector(
@@ -257,6 +293,123 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
     def _settings(self) -> dict[str, Any]:
         return merged_settings(self._entry.data, self._entry.options)
 
+    async def async_step_learned_review(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Как часто проверять выученные команды в фоне."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="", data={**self._settings, **user_input}
+            )
+        current = self._settings.get(CONF_LEARNED_REVIEW, LEARNED_REVIEW_WEEKLY)
+        return self.async_show_form(
+            step_id="learned_review",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_LEARNED_REVIEW, default=current): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[
+                                LEARNED_REVIEW_OFF,
+                                LEARNED_REVIEW_DAILY,
+                                LEARNED_REVIEW_WEEKLY,
+                                LEARNED_REVIEW_MONTHLY,
+                            ],
+                            translation_key="learned_review",
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    )
+                }
+            ),
+        )
+
+    async def async_step_local_gpu(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Сколько слоёв модели отдать видеокарте: 0 — только процессор."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="", data={**self._settings, **user_input}
+            )
+        current = self._settings.get(CONF_LOCAL_GPU, LOCAL_GPU_LAYERS)
+        return self.async_show_form(
+            step_id="local_gpu",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_LOCAL_GPU, default=current): NumberSelector(
+                        NumberSelectorConfig(
+                            min=0, max=99, step=1, mode=NumberSelectorMode.BOX
+                        )
+                    )
+                }
+            ),
+            description_placeholders={"current": str(current)},
+        )
+
+    async def async_step_local_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Спрашивать «верно?» после каждой команды и учить только подтверждённое."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="", data={**self._settings, **user_input}
+            )
+        current = self._settings.get(CONF_LOCAL_CONFIRM, False)
+        return self.async_show_form(
+            step_id="local_confirm",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_LOCAL_CONFIRM, default=current): BooleanSelector(),
+                }
+            ),
+            description_placeholders={"current": "да" if current else "нет"},
+        )
+
+    async def async_step_local_confirm_window(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Сколько секунд ждать «нет» после вопроса «верно?»."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="", data={**self._settings, **user_input}
+            )
+        current = self._settings.get(CONF_CONFIRM_WINDOW, CONFIRM_WINDOW)
+        return self.async_show_form(
+            step_id="local_confirm_window",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_CONFIRM_WINDOW, default=current): NumberSelector(
+                        NumberSelectorConfig(
+                            min=1, max=30, step=1, mode=NumberSelectorMode.BOX, unit_of_measurement="с"
+                        )
+                    )
+                }
+            ),
+            description_placeholders={"current": str(current)},
+        )
+
+    async def async_step_local_budget(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Сколько секунд ассистент ждёт модель, прежде чем сказать «не понял»."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="", data={**self._settings, **user_input}
+            )
+        current = self._settings.get(CONF_LOCAL_BUDGET, LOCAL_BUDGET)
+        return self.async_show_form(
+            step_id="local_budget",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_LOCAL_BUDGET, default=current): NumberSelector(
+                        NumberSelectorConfig(
+                            min=2, max=60, step=1, mode=NumberSelectorMode.BOX, unit_of_measurement="с"
+                        )
+                    )
+                }
+            ),
+            description_placeholders={"current": str(current)},
+        )
+
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -269,6 +422,12 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
                 "fish_voice_preview",
                 "fish_browser_preview",
                 "local_voice",
+                "local_confirm",
+                "local_confirm_window",
+                "local_escalation",
+                "local_budget",
+                "local_gpu",
+                "learned_review",
             ],
             description_placeholders={
                 "provider_name": PROVIDERS.get(
@@ -376,6 +535,48 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
         return self.async_show_form(
             step_id="local_voice", data_schema=local_voice_schema(self._settings)
         )
+
+    async def async_step_local_escalation(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Opt-in: hand over to a cloud agent when the local model is unsure."""
+        current = self._settings
+        if user_input is not None:
+            return self.async_create_entry(
+                title="",
+                data={
+                    **self._entry.options,
+                    CONF_LOCAL_FALLBACK: bool(user_input.get(CONF_LOCAL_FALLBACK)),
+                    CONF_LOCAL_FALLBACK_ENTRY: str(
+                        user_input.get(CONF_LOCAL_FALLBACK_ENTRY) or ""
+                    ),
+                },
+            )
+        choices = [
+            SelectOptionDict(label=f"{entry.title} ({PROVIDERS[provider][0]})", value=entry.entry_id)
+            for entry in self.hass.config_entries.async_entries(DOMAIN)
+            if entry.entry_id != self._entry.entry_id
+            and entry.disabled_by is None
+            and (provider := merged_settings(entry.data, entry.options).get(CONF_PROVIDER))
+            in PROVIDERS
+            and provider != LOCAL_PROVIDER
+        ]
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_LOCAL_FALLBACK, default=bool(current.get(CONF_LOCAL_FALLBACK, False))
+                ): BooleanSelector(),
+                vol.Optional(
+                    CONF_LOCAL_FALLBACK_ENTRY,
+                    default=current.get(CONF_LOCAL_FALLBACK_ENTRY, ""),
+                ): SelectSelector(
+                    SelectSelectorConfig(
+                        options=choices, mode=SelectSelectorMode.DROPDOWN
+                    )
+                ),
+            }
+        )
+        return self.async_show_form(step_id="local_escalation", data_schema=schema)
 
     async def async_step_fish_audio(
         self, user_input: dict[str, Any] | None = None
