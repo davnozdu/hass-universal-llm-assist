@@ -461,13 +461,14 @@ def entities_of(hass: HomeAssistant) -> list[Entity]:
         entry = registry.async_get(state.entity_id)
         if entry is not None and entry.disabled_by is not None:
             continue
-        area_id = entry.area_id if entry else None
+        area_id = entry.area_id if entry is not None else None
         area = areas.async_get_area(area_id) if area_id else None
         area_name = area.name if area is not None else None
+        registry_name = entry.name if entry is not None else None
         result.append(
             Entity(
                 entity_id=state.entity_id,
-                name=entry.name or state.attributes.get("friendly_name") or state.entity_id,
+                name=registry_name or state.attributes.get("friendly_name") or state.entity_id,
                 area=area_name,
                 domain=state.domain,
             )
