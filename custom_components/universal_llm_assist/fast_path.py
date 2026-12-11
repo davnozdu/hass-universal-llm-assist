@@ -201,6 +201,35 @@ def light_domain_only(entities: Sequence[Entity]) -> list[Entity]:
     return [entity for entity in entities if entity.domain == "light"]
 
 
+SENSOR_KIND_WORDS = {
+    "humidity": ("влажност", "влажно", "сыро"),
+    "temperature": ("температур", "градус", "тепло", "холодно", "жарко"),
+    "carbon_dioxide": ("углекисл", "co2", "со2"),
+}
+
+
+def pick_sensor(text: str, entities: Sequence[Entity]) -> Entity | None:
+    """Датчик под вопрос: «какая влажность в спальне» не должен попадать в датчик дыма."""
+    wanted = [kind for kind, words in SENSOR_KIND_WORDS.items() if any(word in text for word in words)]
+    best = None
+    best_score = 0
+    for entity in entities:
+        if entity.domain != "sensor":
+            continue
+        haystack = f"{entity.entity_id} {entity.name}".lower()
+        if wanted and not any(kind in haystack for kind in wanted):
+            continue
+        current = score(entity, text)
+        if current > best_score:
+            best, best_score = entity, current
+    if best is None and wanted:
+        for entity in entities:
+            haystack = f"{entity.entity_id} {entity.name}".lower()
+            if entity.domain == "sensor" and any(kind in haystack for kind in wanted):
+                return entity
+    return best
+
+
 def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
     """Вернуть действия, если фраза разбирается шаблоном. Иначе None -> модель."""
     text = normalize(phrase)
@@ -267,9 +296,9 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
     ):
         wants_light = any(word in text for word in ("свет", "лампа", "лампы", "лампоч", "люстра", "освещение"))
         if not wants_light:
-            for entity in entities:
-                if entity.domain == "sensor" and score(entity, text):
-                    return [Action("get_device_status", {"entity_id": entity.entity_id})]
+            sensor = pick_sensor(text, entities)
+            if sensor is not None:
+                return [Action("get_device_status", {"entity_id": sensor.entity_id})]
         target = (pick(text, entities, "light") if wants_light else None) or pick(text, entities)
         if target is not None:
             return [Action("get_device_status", {"entity_id": target.entity_id})]

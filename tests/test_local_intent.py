@@ -161,3 +161,29 @@ class FastPathTest(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+
+
+class SensorPickTest(unittest.TestCase):
+    """«Какая влажность» не должна отвечать про батарейку датчика дыма."""
+
+    HOUSE = [
+        intent.Entity("sensor.smoke_spalnia_battery", "Датчик дыма спальня Батарея", "спальня", "sensor"),
+        intent.Entity("sensor.spalnia_humidity", "Влажность спальня", "спальня", "sensor"),
+        intent.Entity("sensor.spalnia_temperature", "Температура спальня", "спальня", "sensor"),
+    ]
+
+    def calls(self, phrase):
+        actions = fast_path.match(phrase, self.HOUSE)
+        return [(a.name, a.arguments) for a in actions or []]
+
+    def test_humidity(self):
+        self.assertEqual(
+            self.calls("какая влажность в спальне"),
+            [("get_device_status", {"entity_id": "sensor.spalnia_humidity"})],
+        )
+
+    def test_temperature(self):
+        self.assertEqual(
+            self.calls("какая температура в спальне"),
+            [("get_device_status", {"entity_id": "sensor.spalnia_temperature"})],
+        )
