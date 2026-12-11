@@ -1,0 +1,98 @@
+"""Вероятностный выбор устройства и переспрос вместо угадывания."""
+
+import importlib.util
+import sys
+import types
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1] / "custom_components/universal_llm_assist"
+
+sys.modules.setdefault("ula_pick", types.ModuleType("ula_pick"))
+sys.modules["ula_pick"].__path__ = [str(ROOT)]
+
+
+def _load(name, filename):
+    full = f"ula_pick.{name}"
+    spec = importlib.util.spec_from_file_location(full, ROOT / filename)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[full] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+intent = _load("intents", "intents.py")
+selector_module = _load("selector", "selector.py")
+fast_path = _load("fast_path", "fast_path.py")
+
+
+class ModelTest(unittest.TestCase):
+    """Модель, обученная на корпусе, отвечает и умеет промолчать."""
+
+    HOUSE = [
+        intent.Entity("light.svet_vanna_nightlight", "Свет ванна Ночник", "Ванная", "light"),
+        intent.Entity("light.svet_kukhnia_nightlight", "Свет кухня Ночник", "Кухня", "light"),
+        intent.Entity("light.zal", "Зал", "Гостиная", "light"),
+        intent.Entity("light.zal_2", "Зал второй", "Гостиная", "light"),
+        intent.Entity("sensor.spalnia_temperature", "Спальня Температура", "Спальня", "sensor"),
+    ]
+
+    def test_model_is_loaded(self):
+        model = selector_module.selector()
+        self.assertTrue(model, "файл data/selector.json не загрузился")
+        self.assertGreater(len(model.labels), 5)
+
+    def test_confident_choice(self):
+        model = selector_module.selector()
+        chosen = model.choose("проверь ночник в ванне", self.HOUSE)
+        self.assertIsNotNone(chosen)
+        self.assertEqual(chosen.entity_id, "light.svet_vanna_nightlight")
+
+    def test_small_gap_means_silence(self):
+        """«включи свет в зале» не различает два светильника — модель обязана промолчать."""
+        model = selector_module.selector()
+        self.assertIsNone(model.choose("включи свет в зале", self.HOUSE))
+
+    def test_only_allowed_entities_are_considered(self):
+        model = selector_module.selector()
+        chosen = model.choose("проверь ночник в ванне", [self.HOUSE[0]])
+        self.assertEqual(chosen.entity_id, "light.svet_vanna_nightlight")
+
+
+class ClarifyTest(unittest.TestCase):
+    """Два равных кандидата — это вопрос, а не выстрел в одного из них."""
+
+    HOUSE = [
+        intent.Entity("light.tualet_1", "Свет туалет", "Туалет", "light"),
+        intent.Entity("light.tualet_2", "Свет туалет", "Туалет", "light"),
+        intent.Entity("light.svet_vanna_nightlight", "Свет ванна Ночник", "Ванная", "light"),
+    ]
+
+    def test_tie_becomes_a_question(self):
+        actions = fast_path.match("включи свет в туалете", self.HOUSE)
+        self.assertIsNotNone(actions)
+        self.assertEqual(actions[0].name, "clarify")
+        self.assertEqual(actions[0].arguments["service"], "turn_on")
+        self.assertEqual(len(actions[0].arguments["candidates"]), 2)
+
+    def test_single_candidate_is_not_a_question(self):
+        actions = fast_path.match("включи ночник в ванной", self.HOUSE)
+        self.assertEqual(actions[0].name, "set_device_state")
+
+    def test_choice_by_ordinal(self):
+        first, second = self.HOUSE[0], self.HOUSE[1]
+        self.assertEqual(fast_path.choose("второй", [first, second]).entity_id, second.entity_id)
+        self.assertEqual(fast_path.choose("первый", [first, second]).entity_id, first.entity_id)
+
+    def test_choice_by_word(self):
+        nightlight = self.HOUSE[2]
+        self.assertEqual(
+            fast_path.choose("ночник", [self.HOUSE[0], nightlight]).entity_id, nightlight.entity_id
+        )
+
+    def test_unrelated_answer_is_not_a_choice(self):
+        self.assertIsNone(fast_path.choose("какая погода", self.HOUSE[:2]))
+
+
+if __name__ == "__main__":
+    unittest.main()

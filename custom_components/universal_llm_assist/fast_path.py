@@ -12,6 +12,7 @@ import re
 from collections.abc import Sequence
 
 from .intents import Action, Entity
+from .selector import selector as statistical_selector
 
 # Латиница из entity_id -> русские слова, которые люди реально произносят.
 TRANSLIT = {
@@ -48,8 +49,9 @@ TRANSLIT = {
 
 ON_WORDS = ("включи", "вруби", "зажги", "включ", "открой", "подсвети", "уключи", "вкючи", "включите")
 OFF_WORDS = ("выключи", "погаси", "отключи", "выруби", "потуши", "выключ", "выкючи", "выключите", "закрой")
-TOGGLE_WORDS = ("переключи", "переверни", "туда-сюда", "смени состояние")
-STATUS_WORDS = ("включен", "включён", "горит", "работает", "статус", "состояние", "что с")
+TOGGLE_WORDS = ("переключи", "переверни", "туда-сюда", "туда сюда", "смени состояние")
+STATUS_WORDS = ("включен", "включён", "горит", "работает", "статус", "состояние", "что с",
+                "проверь", "покажи", "скажи", "глянь", "показывает")
 UP_WORDS = ("ярче", "поярче", "прибавь", "добавь")
 DOWN_WORDS = ("тусклее", "потемнее", "убавь", "уменьши")
 ALL_LIGHT = ("весь свет", "все светильники", "все лампы", "свет везде", "свет во всем", "весь свет в доме",
@@ -70,8 +72,8 @@ MEDIA_ACTIONS = {
                   "увеличь громкость"),
     "volume_down": ("тише", "потише", "убавь звук", "убавь громкость", "уменьши звук",
                     "уменьши громкость", "сбавь громкость"),
-    "next": ("следующий", "следующую", "дальше", "переключи трек", "переключи песню"),
-    "prev": ("предыдущий", "предыдущую", "назад трек", "верни трек", "верни песню"),
+    "next": ("следующий", "следующую", "дальше", "вперед", "вперёд", "переключи трек", "переключи песню"),
+    "prev": ("предыдущий", "предыдущую", "назад трек", "верни трек", "верни песню", "назад"),
 }
 
 COLORS = {
@@ -121,6 +123,7 @@ EXTRA_ALIASES = {
     "sterilization": ["стерилизатор"],
     "rozetka": ["розетка", "розетку"],
     "google_zal": ["москва 24", "россия 1"],
+    "ceiling": ["люстра", "люстру", "потолок", "верхний свет"],
     "sunrise": ["рассвет"],
     "rice": ["рис"],
 }
@@ -216,6 +219,8 @@ def place_words(phrase: str) -> list[str]:
 
 def explains(entity: Entity, token: str) -> bool:
     """Устройство объясняет слово фразы: «ванной» — по названию или комнате."""
+    if token in GENERIC:
+        return False
     return any(word_hit(word, {token}) for word in aliases(entity))
 
 
@@ -231,16 +236,54 @@ KIND_HINTS = {
 }
 
 
-def pick(phrase: str, entities: Sequence[Entity], domain: str | None = None) -> Entity | None:
-    """Самое длинное совпадение среди устройств, при равенстве — нужный домен.
+# Чем можно управлять. Датчик — нельзя: «переключи подсветку» не должен
+# отправить turn_on датчику движения.
+CONTROLLABLE = frozenset(
+    {
+        "light", "switch", "cover", "fan", "climate", "humidifier", "media_player",
+        "script", "scene", "vacuum", "lock", "valve", "water_heater", "input_boolean",
+        "remote", "siren", "camera",
+    }
+)
 
-    Место из фразы — жёсткое условие: «ночник в ванной» не должен включить ночник
-    в зале, даже если тот нашёлся по слову «ночник». Если место названо, а ни одно
-    устройство его не знает, шаблон молчит и слово получает модель.
-    """
+
+def choose(phrase: str, candidates: Sequence[Entity]) -> Entity | None:
+    """Ответ на уточнение: «второй», «люстра», «ночник»."""
+    text = normalize(phrase)
+    words = set(text.split())
+    if not candidates:
+        return None
+    for index, word in enumerate(("первый", "первая", "второй", "вторая", "третий", "третья")):
+        if word in words:
+            position = index // 2
+            return candidates[position] if position < len(candidates) else None
+    digits = re.search(r"\b([1-9])\b", text)
+    if digits:
+        position = int(digits.group(1)) - 1
+        return candidates[position] if position < len(candidates) else None
+    # «ночник», «люстра», «верхний» — по слову выбираем из названных кандидатов.
+    scored = [(score(entity, text), entity) for entity in candidates]
+    best = max((value for value, _ in scored), default=0)
+    top = [entity for value, entity in scored if value == best]
+    return top[0] if best > 0 and len(top) == 1 else None
+
+
+# Домены, у которых комната обычно не задана: «телевизор в зале» — это телевизор.
+SOFT_PLACE_DOMAINS = frozenset({"media_player", "script", "scene", "remote", "camera"})
+
+
+def tie_candidates(
+    phrase: str, entities: Sequence[Entity], domain: str | None = None
+) -> tuple[Entity | None, list[Entity]]:
+    """Победитель и спорящие с ним на равных. Второй список — для уточнения."""
     words = set(phrase.split())
     places = place_words(phrase)
-    pool = list(entities)
+    if domain is None:
+        pool = [entity for entity in entities if entity.domain in CONTROLLABLE]
+    else:
+        pool = [entity for entity in entities if entity.domain == domain]
+    if not pool:
+        return None, []
 
     # «ночник» просит ночник, «лампа» и «люстра» — наоборот, не ночник.
     for word, marks in KIND_HINTS.items():
@@ -250,7 +293,7 @@ def pick(phrase: str, entities: Sequence[Entity], domain: str | None = None) -> 
                 pool = hinted
             break
     else:
-        if any(word in phrase for word in ("лампа", "лампу", "люстра", "люстру")) and "ночник" not in phrase:
+        if any(word in phrase for word in ("лампа", "лампу", "люстра", "люстру", "свет")) and "ночник" not in phrase:
             other = [entity for entity in pool if "nightlight" not in entity.entity_id]
             if other:
                 pool = other
@@ -264,22 +307,38 @@ def pick(phrase: str, entities: Sequence[Entity], domain: str | None = None) -> 
             break
     if places:
         in_place = [entity for entity in pool if all(explains(entity, place) for place in places)]
-        if not in_place:
-            return None
-        pool = in_place
+        # Плеер обычно без зоны: «телевизор в зале» не должен остаться без адресата
+        # только потому, что комната у него не заполнена в реестре.
+        explicit = [
+            entity
+            for entity in pool
+            if entity.domain in SOFT_PLACE_DOMAINS
+            and explained_tokens(entity, words - set(places) - FILLER)
+        ]
+        if in_place:
+            pool = in_place + [entity for entity in explicit if entity not in in_place]
+        elif explicit:
+            pool = explicit
+        else:
+            return None, []
 
     candidates = [(score(entity, phrase), entity) for entity in pool]
     best = max((value for value, _ in candidates), default=0)
-    if best == 0:
-        return None
-    top = [entity for value, entity in candidates if value == best]
+    top = [entity for value, entity in candidates if value == best and best > 0]
     if domain:
         same_domain = [entity for entity in top if entity.domain == domain]
         if same_domain:
             top = same_domain
-    if len(top) > 1:
-        # Спор между равными: «свет в туалете» — это лампа или ночник? Пусть решает модель.
-        return None
+    if len(top) != 1:
+        # Правила не различают кандидатов — считаем вклады слов.
+        allowed = [entity for entity in pool if not domain or entity.domain == domain]
+        guess = statistical_selector().choose(phrase, allowed)
+        if guess is not None:
+            return guess, []
+        if len(top) > 1:
+            # Статистика тоже не уверена: «свет в туалете» — лампа или ночник? Спросим.
+            return None, top
+        return None, []
     winner = top[0]
 
     # Фраза назвала слово, которое объясняет другой прибор, а победитель — нет:
@@ -290,8 +349,21 @@ def pick(phrase: str, entities: Sequence[Entity], domain: str | None = None) -> 
             continue
         extra = explained_tokens(entity, words) - own - FILLER
         if extra:
-            return None
-    return winner
+            return None, [winner, entity]
+
+    if domain is None and winner.domain == "sensor":
+        return None, []
+    return winner, []
+
+
+def pick(phrase: str, entities: Sequence[Entity], domain: str | None = None) -> Entity | None:
+    """Самое длинное совпадение среди устройств, при равенстве — нужный домен.
+
+    Место из фразы — жёсткое условие: «ночник в ванной» не должен включить ночник
+    в зале, даже если тот нашёлся по слову «ночник». Если место названо, а ни одно
+    устройство его не знает, шаблон молчит и слово получает модель.
+    """
+    return tie_candidates(phrase, entities, domain)[0]
 
 
 def light_domain_only(entities: Sequence[Entity]) -> list[Entity]:
@@ -423,18 +495,17 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
     if any(word in text for word in STATUS_WORDS) or any(
         word in text
         for word in (
-            "какая температура",
-            "какая влажность",
-            "сколько градусов",
+            "температур",
+            "градус",
             "влажно",
-            "влажность",
             "сыро",
             "сухо",
-            "сухой",
             "сушь",
-            "температура",
-            "жарко ли",
-            "холодно ли",
+            "углекисл",
+            "co2",
+            "освещен",
+            "жарко",
+            "холодно",
         )
     ):
         wants_light = any(word in text for word in ("свет", "лампа", "лампы", "лампоч", "люстра", "освещение"))
@@ -446,7 +517,17 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
             # Спрашивали показание, а нужного датчика нет. Ответить про лампу,
             # в имени которой случайно есть «температура», хуже, чем промолчать.
             return None
-        target = (pick(text, entities, "light") if wants_light else None) or pick(text, entities)
+        target, tied = tie_candidates(text, entities, "light" if wants_light else None)
+        if target is None and len(tied) > 1:
+            return [
+                Action(
+                    "clarify",
+                    {
+                        "candidates": [item.entity_id for item in tied[:3]],
+                        "action": "get_device_status",
+                    },
+                )
+            ]
         if target is not None:
             return [Action("get_device_status", {"entity_id": target.entity_id})]
         # «где горит свет», «какие лампы включены» — спрашивают про весь дом.
@@ -473,7 +554,14 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
 
     # «выключи свет в зале» -> сначала ищем свет, потом что угодно
     domain = "light" if "свет" in text else None
-    target = pick(text, entities, domain or "light") or pick(text, entities)
+    target, tied = tie_candidates(text, entities, domain or "light")
+    if target is None:
+        # Не лампа: может, это телевизор, розетка или сценарий.
+        target, other_tied = tie_candidates(text, entities)
+        tied = tied or other_tied
+    if target is None and len(tied) > 1:
+        # Спорят два живых прибора: спросим, а не угадаем.
+        return [Action("clarify", {"candidates": [item.entity_id for item in tied[:3]], "service": service})]
     if target is None:
         # «выключи свет» без комнаты — это весь свет в доме, как в самом Home Assistant.
         # Но если комната названа («потуши свет в зале»), гасить весь дом нельзя:

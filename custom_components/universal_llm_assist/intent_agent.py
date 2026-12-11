@@ -26,6 +26,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_call_later
 
 from .budget import Deadline
+from .fast_path import choose as fast_choose
 from .fast_path import match as fast_match
 from .intents import (
     COVER_SERVICES,
@@ -114,7 +115,69 @@ class LocalIntentHandler:
         self._client = LocalModelClient(hass, self._settings)
         self._learned = learned
         self._on_learned = on_learned
-        self._last_entity: dict[str, str] = {}
+        # Последний прибор разговора и недоговорённое уточнение. Обе памяти
+        # ограничены временем: разговор может длиться сутки, а состояние — нет.
+        self._last_entity: dict[str, tuple[str, float]] = {}
+        self._pending: dict[str, tuple[float, list[str], list[tuple[str, dict[str, Any]]]]] = {}
+
+    # --- ограниченная память -------------------------------------------
+
+    LAST_TTL = 3600.0
+    PENDING_TTL = 90.0
+    PENDING_LIMIT = 32
+    LAST_LIMIT = 256
+
+    def _now(self) -> float:
+        return asyncio.get_running_loop().time()
+
+    def _prune(self) -> None:
+        now = self._now()
+        for store, ttl, limit in (
+            (self._last_entity, self.LAST_TTL, self.LAST_LIMIT),
+            (self._pending, self.PENDING_TTL, self.PENDING_LIMIT),
+        ):
+            for key in [key for key, value in store.items() if now - value[0] > ttl]:
+                store.pop(key, None)
+            while len(store) > limit:
+                store.pop(min(store, key=lambda key: store[key][0]), None)
+
+    def _take_pending(self, conversation_id: str) -> tuple[list[str], list[tuple[str, dict[str, Any]]]] | None:
+        """Недоговорённое уточнение, если оно ещё свежее."""
+        self._prune()
+        item = self._pending.pop(conversation_id, None)
+        if item is None:
+            return None
+        _, ids, actions = item
+        return ids, actions
+
+    def _remember_pending(
+        self, conversation_id: str, ids: list[str], actions: list[tuple[str, dict[str, Any]]]
+    ) -> None:
+        self._prune()
+        self._pending[conversation_id] = (self._now(), list(ids), list(actions))
+
+    def _remember_last(self, conversation_id: str, entity_id: str) -> None:
+        self._last_entity[conversation_id] = (entity_id, self._now())
+        self._prune()
+
+    async def _async_answer_pending(
+        self,
+        user_input: conversation.ConversationInput,
+        entities: list[Entity],
+        ids: list[str],
+        actions: list[tuple[str, dict[str, Any]]],
+    ) -> conversation.ConversationResult | None:
+        """Короткий ответ на переспрос: «второй», «ночник», «люстра»."""
+        by_id = {entity.entity_id: entity for entity in entities}
+        candidates = [by_id[item] for item in ids if item in by_id]
+        chosen = fast_choose(user_input.text, candidates)
+        if chosen is None:
+            return None
+        resolved = [
+            Action(name, {**arguments, "entity_id": chosen.entity_id}) for name, arguments in actions
+        ]
+        text, _acted = await self._async_execute(user_input.conversation_id, resolved, entities)
+        return self._result(user_input, text)
 
     async def async_handle(
         self, user_input: conversation.ConversationInput
@@ -125,8 +188,25 @@ class LocalIntentHandler:
         to a cloud agent (opt-in) instead of answering «Не понял».
         """
         entities = entities_of(self.hass)
+        pending = self._take_pending(user_input.conversation_id)
+        if pending is not None:
+            answer = await self._async_answer_pending(user_input, entities, *pending)
+            if answer is not None:
+                LOGGER.debug("уточнение разрешено: %s", user_input.text)
+                return answer
 
         fast = fast_match(user_input.text, entities) if self._settings.fast else None
+        if fast and fast[0].name == "clarify":
+            arguments = fast[0].arguments
+            ids = [str(item) for item in arguments.get("candidates") or []]
+            by_id = {entity.entity_id: entity for entity in entities}
+            names = [by_id[item].name for item in ids if item in by_id]
+            if len(names) >= 2:
+                service = str(arguments.get("service") or "")
+                template = [(str(arguments.get("action") or "set_device_state"), {"service": service} if service else {})]
+                self._remember_pending(user_input.conversation_id, ids, template)
+                variants = " или ".join(names[:3])
+                return self._result(user_input, f"Уточните: {variants}?")
         if fast:
             LOGGER.debug("fast path: %s", user_input.text)
             text, _acted = await self._async_execute(user_input.conversation_id, fast, entities)
@@ -286,7 +366,9 @@ class LocalIntentHandler:
         by_id = {item.entity_id: item for item in entities}
         target = arguments.get("entity_id")
         if target == "last":
-            last = self._last_entity.get(conversation_id)
+            self._prune()
+            remembered = self._last_entity.get(conversation_id)
+            last = remembered[0] if remembered else None
             return [last] if last in by_id else []
         area = arguments.get("area")
         domain = arguments.get("domain")
@@ -336,7 +418,7 @@ class LocalIntentHandler:
             )
             return f"Выполню через {int(float(delay))} мин."
         await call()
-        self._last_entity[conversation_id] = targets[0]
+        self._remember_last(conversation_id, targets[0])
         names = [next((i.name for i in entities if i.entity_id == t), t) for t in targets[:3]]
         verb = {
             "turn_on": "Включил",
@@ -363,7 +445,7 @@ class LocalIntentHandler:
             await self.hass.services.async_call(
                 "light", "turn_on", {ATTR_ENTITY_ID: entity_id, "brightness_pct": percent}, blocking=True
             )
-        self._last_entity[conversation_id] = targets[0]
+        self._remember_last(conversation_id, targets[0])
         return f"Яркость {percent}%."
 
     async def _color(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> str:
@@ -375,7 +457,7 @@ class LocalIntentHandler:
             await self.hass.services.async_call(
                 "light", "turn_on", {ATTR_ENTITY_ID: entity_id, **payload}, blocking=True
             )
-        self._last_entity[conversation_id] = targets[0]
+        self._remember_last(conversation_id, targets[0])
         return "Готово."
 
     async def _value(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> str:
@@ -411,7 +493,7 @@ class LocalIntentHandler:
                     {ATTR_ENTITY_ID: entity_id, "position": int(float(arguments["value"]))},
                     blocking=True,
                 )
-        self._last_entity[conversation_id] = targets[0]
+        self._remember_last(conversation_id, targets[0])
         return "Готово."
 
     async def _status(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> str:
