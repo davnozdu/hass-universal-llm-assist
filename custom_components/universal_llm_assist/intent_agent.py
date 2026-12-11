@@ -421,7 +421,8 @@ class LocalIntentHandler:
                     await self._on_learned()
         if ask:
             text = f"{text} Верно?"
-        return self._result(user_input, text)
+        # Без вопроса сессию не держим: иначе колонка продолжает слушать и «висит».
+        return self._result(user_input, text, keep=ask)
 
     CONTROLLABLE_DOMAINS = ("light", "switch", "fan", "media_player", "climate", "input_boolean")
 
