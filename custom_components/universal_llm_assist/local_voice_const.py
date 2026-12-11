@@ -65,10 +65,10 @@ MODEL_TTS = ModelFile(
 )
 MODEL_INTENT = ModelFile(
     "functiongemma-ha-ru-q8_0.gguf",
-    # Опубликованный gzip-архив появится позже; пока файл кладётся на сервер вручную,
+    # Обученная на реальных устройствах модель (ночной прогон). Архив на models-v1 появится позже,
     # и проверка ниже пропускает скачивание, если хэш распакованной модели совпал.
     "",
-    "3e9eb14ad8e86c7b332d692d52b702ab1fdb95468cb8a41a90ebb7bdaa04d62e",
+    "1356a5592c8944a2f244ad6d881ffa49435ae7dc020d08eac27d76b1baa1ddab",
 )
 MODELS = (MODEL_ASR, MODEL_VAD, MODEL_TTS)
 INTENT_MODELS = (MODEL_INTENT,)
