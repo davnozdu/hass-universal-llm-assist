@@ -284,3 +284,67 @@ class ShortReplyTest(unittest.TestCase):
             intent.command_speech("set_device_state", "Включаю свет в зале."),
             "Включаю свет в зале.",
         )
+
+
+class ChoiceTest(unittest.TestCase):
+    """Выбор устройства: место и слово важнее самого длинного совпадения."""
+
+    HOUSE = [
+        intent.Entity("light.zal", "Зал", "Гостиная", "light"),
+        intent.Entity("light.zal_2", "Зал второй", "Гостиная", "light"),
+        intent.Entity("light.svet_vanna_nightlight", "Свет ванна Ночник", "Ванная", "light"),
+        intent.Entity("light.svet_zal_nightlight", "Свет в зале Ночник", "", "light"),
+        intent.Entity("light.spalnia", "Спальня", "Спальня", "light"),
+        intent.Entity(
+            "sensor.datchik_dvizheniia_vanna_osveshchennost",
+            "Датчик движения Ванна Освещенность",
+            "Ванная",
+            "sensor",
+        ),
+        intent.Entity("sensor.spalnia_humidity", "Спальня Влажность", "Спальня", "sensor"),
+    ]
+
+    def calls(self, phrase):
+        actions = fast_path.match(phrase, self.HOUSE)
+        return None if actions is None else [(a.name, a.arguments) for a in actions]
+
+    def test_nightlight_comes_from_the_named_room(self):
+        """«ночник в ванной» — это ночник в ванной, а не первый попавшийся ночник."""
+        self.assertEqual(
+            self.calls("включи ночник в ванной"),
+            [("set_device_state", {"entity_id": "light.svet_vanna_nightlight", "service": "turn_on"})],
+        )
+
+    def test_unknown_room_is_silent(self):
+        """В доме нет гаража — угадывать чужой прибор нельзя, решает модель."""
+        self.assertIsNone(self.calls("включи ночник в гараже"))
+
+    def test_room_without_lamp_does_not_turn_off_the_house(self):
+        """«потуши свет в гараже» не должно гасить весь дом."""
+        self.assertIsNone(self.calls("потуши свет в гараже"))
+
+    def test_whole_house_still_works_without_a_room(self):
+        self.assertEqual(
+            self.calls("выключи свет"),
+            [("set_device_state", {"entity_id": "all", "area": "дом", "domain": "light", "service": "turn_off"})],
+        )
+
+    def test_second_light_is_the_paired_entity(self):
+        """«второй свет в зале» — это zal_2, у парных устройств есть суффикс."""
+        self.assertEqual(
+            self.calls("выключи второй свет в зале"),
+            [("set_device_state", {"entity_id": "light.zal_2", "service": "turn_off"})],
+        )
+
+    def test_lamp_is_not_a_nightlight(self):
+        self.assertEqual(
+            self.calls("включи лампу в спальне"),
+            [("set_device_state", {"entity_id": "light.spalnia", "service": "turn_on"})],
+        )
+
+    def test_status_of_a_device_is_not_a_sensor(self):
+        """«что с ночником в ванной» — вопрос про ночник, а не про датчик движения."""
+        self.assertEqual(
+            self.calls("что с ночник в ванной"),
+            [("get_device_status", {"entity_id": "light.svet_vanna_nightlight"})],
+        )

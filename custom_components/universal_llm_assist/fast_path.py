@@ -107,7 +107,7 @@ def number_from(text: str, default: int | None = None) -> int | None:
 
 # Как люди называют устройства, если в entity_id этого слова нет.
 EXTRA_ALIASES = {
-    "nightlight": ["ночная лампа", "ночник", "лампа"],
+    "nightlight": ["ночная лампа", "ночник"],
     "tv_pristavka": ["приставка", "тв приставка", "ми бокс", "коробка"],
     "televizor": ["телик", "тв", "телевизор", "экран"],
     "google_nest": ["колонка", "гугл", "колонка в зале"],
@@ -145,7 +145,8 @@ def aliases(entity: Entity) -> list[str]:
         words.append(word)
     for key, extra in EXTRA_ALIASES.items():
         if key in slug:
-            words.extend(extra)
+            # Общие слова («лампа», «свет») не выделяют прибор: их отбрасываем.
+            words.extend(word for word in extra if normalize(word) not in GENERIC)
     if entity.area:
         words.append(f"{normalize(entity.area)} {entity.domain}")
     seen: list[str] = []
@@ -183,9 +184,91 @@ def score(entity: Entity, phrase: str) -> int:
     return best
 
 
+# Предлоги, после которых человек называет место: «свет в зале», «ночник на кухне».
+# (Имя отличается от PLACE_PREPS ниже: там предлоги с пробелами, для поиска подстрокой.)
+PLACE_PREPOSITIONS = frozenset({"в", "во", "на"})
+# Слова, которые ничего не говорят о приборе: их не требуем объяснить.
+FILLER = frozenset(
+    {
+        "плиз", "пожалуйста", "будь", "добр", "сейчас", "ну", "ээ", "короче", "быстро",
+        "что", "с", "как", "дела", "мне", "не", "нужно", "чтобы", "а", "эй", "так",
+        "слушай", "давай", "уже", "это", "мне", "все", "весь", "всю", "только", "пока",
+        "сделай", "поставь", "могу", "можно", "надо", "хочу", "еще", "ещё", "тут", "там",
+    }
+)
+
+
+# «второй», «третий» — так человек называет парное устройство: zal_2, zal_3.
+ORDINALS = {"втор": "_2", "трет": "_3"}
+
+
+def place_words(phrase: str) -> list[str]:
+    """«свет в зале» -> ['зале']: слова, которыми фраза называет место."""
+    words = phrase.split()
+    result: list[str] = []
+    for index, word in enumerate(words[:-1]):
+        if word in PLACE_PREPOSITIONS:
+            nxt = words[index + 1]
+            if len(nxt) > 3 and nxt not in FILLER:
+                result.append(nxt)
+    return result
+
+
+def explains(entity: Entity, token: str) -> bool:
+    """Устройство объясняет слово фразы: «ванной» — по названию или комнате."""
+    return any(word_hit(word, {token}) for word in aliases(entity))
+
+
+def explained_tokens(entity: Entity, words: set[str]) -> set[str]:
+    """Какие слова фразы это устройство объясняет своим названием."""
+    return {word for word in words if explains(entity, word)}
+
+
+# Слово во фразе -> что должно быть в entity_id: «ночник» — это не люстра.
+KIND_HINTS = {
+    "ночник": ("nightlight",),
+    "ночная лампа": ("nightlight",),
+}
+
+
 def pick(phrase: str, entities: Sequence[Entity], domain: str | None = None) -> Entity | None:
-    """Самое длинное совпадение среди устройств, при равенстве — нужный домен."""
-    candidates = [(score(entity, phrase), entity) for entity in entities]
+    """Самое длинное совпадение среди устройств, при равенстве — нужный домен.
+
+    Место из фразы — жёсткое условие: «ночник в ванной» не должен включить ночник
+    в зале, даже если тот нашёлся по слову «ночник». Если место названо, а ни одно
+    устройство его не знает, шаблон молчит и слово получает модель.
+    """
+    words = set(phrase.split())
+    places = place_words(phrase)
+    pool = list(entities)
+
+    # «ночник» просит ночник, «лампа» и «люстра» — наоборот, не ночник.
+    for word, marks in KIND_HINTS.items():
+        if word in phrase:
+            hinted = [entity for entity in pool if any(mark in entity.entity_id for mark in marks)]
+            if hinted:
+                pool = hinted
+            break
+    else:
+        if any(word in phrase for word in ("лампа", "лампу", "люстра", "люстру")) and "ночник" not in phrase:
+            other = [entity for entity in pool if "nightlight" not in entity.entity_id]
+            if other:
+                pool = other
+
+    # «второй свет в зале», «вторая лампа в спальне» — у парных устройств есть _2.
+    for ordinal, suffix in ORDINALS.items():
+        if ordinal in phrase:
+            paired = [entity for entity in pool if entity.entity_id.endswith(suffix)]
+            if paired:
+                pool = paired
+            break
+    if places:
+        in_place = [entity for entity in pool if all(explains(entity, place) for place in places)]
+        if not in_place:
+            return None
+        pool = in_place
+
+    candidates = [(score(entity, phrase), entity) for entity in pool]
     best = max((value for value, _ in candidates), default=0)
     if best == 0:
         return None
@@ -193,8 +276,22 @@ def pick(phrase: str, entities: Sequence[Entity], domain: str | None = None) -> 
     if domain:
         same_domain = [entity for entity in top if entity.domain == domain]
         if same_domain:
-            return same_domain[0]
-    return top[0]
+            top = same_domain
+    if len(top) > 1:
+        # Спор между равными: «свет в туалете» — это лампа или ночник? Пусть решает модель.
+        return None
+    winner = top[0]
+
+    # Фраза назвала слово, которое объясняет другой прибор, а победитель — нет:
+    # «телевизор Sony» не должен уехать на первый попавшийся телевизор.
+    own = explained_tokens(winner, words)
+    for entity in pool:
+        if entity is winner:
+            continue
+        extra = explained_tokens(entity, words) - own - FILLER
+        if extra:
+            return None
+    return winner
 
 
 def light_domain_only(entities: Sequence[Entity]) -> list[Entity]:
@@ -341,19 +438,22 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
         )
     ):
         wants_light = any(word in text for word in ("свет", "лампа", "лампы", "лампоч", "люстра", "освещение"))
-        if not wants_light:
+        kinds = sensor_kinds(text)
+        if not wants_light and kinds:
             sensor = pick_sensor(text, entities)
             if sensor is not None:
                 return [Action("get_device_status", {"entity_id": sensor.entity_id})]
-            if sensor_kinds(text):
-                # Спрашивали показание, а нужного датчика нет. Ответить про лампу,
-                # в имени которой случайно есть «температура», хуже, чем промолчать.
-                return None
+            # Спрашивали показание, а нужного датчика нет. Ответить про лампу,
+            # в имени которой случайно есть «температура», хуже, чем промолчать.
+            return None
         target = (pick(text, entities, "light") if wants_light else None) or pick(text, entities)
         if target is not None:
             return [Action("get_device_status", {"entity_id": target.entity_id})]
-        # «где горит свет», «какие лампы включены» — спрашивают про весь дом
-        if any(word in text for word in ("свет", "лампа", "лампы", "лампоч", "освещение", "горит", "горят")):
+        # «где горит свет», «какие лампы включены» — спрашивают про весь дом.
+        # Но не когда названа комната: «что с свет в зале» — это про зал, не про дом.
+        if not place_words(text) and any(
+            word in text for word in ("свет", "лампа", "лампы", "лампоч", "освещение", "горит", "горят")
+        ):
             return [Action("get_device_status", {"area": "дом", "domain": "light", "state": "on"})]
         return None
 
@@ -375,8 +475,10 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
     domain = "light" if "свет" in text else None
     target = pick(text, entities, domain or "light") or pick(text, entities)
     if target is None:
-        # «выключи свет» без комнаты — это весь свет в доме, как в самом Home Assistant
-        if domain == "light":
+        # «выключи свет» без комнаты — это весь свет в доме, как в самом Home Assistant.
+        # Но если комната названа («потуши свет в зале»), гасить весь дом нельзя:
+        # не нашли лампу в этой комнате — пусть разбирается модель.
+        if domain == "light" and not place_words(text):
             arguments = {"entity_id": "all", "area": "дом", "domain": "light", "service": service}
             if delay:
                 arguments["delay_min"] = delay
