@@ -96,6 +96,22 @@ CONTROLLABLE = ("light", "switch", "climate", "cover", "media_player")
 SENSOR_KINDS = {"temperature": "temp", "humidity": "humidity", "carbon_dioxide": "co2"}
 TEMP_UNITS = {"°C": "градуса", "°F": "градуса"}
 
+# Локальная модель вызывает инструменты, но не умеет говорить: на выполненную
+# команду отвечаем коротко и честно, вместо сочинённой фразы.
+SHORT_REPLY = "Выполнено локально."
+
+
+def command_speech(name: str, text: str, short: bool = False) -> str:
+    """Что сказать после выполненного вызова.
+
+    Локальная модель умеет только вызывать инструменты, связную фразу она не сочинит —
+    на команду довольно «Выполнено локально». Показания датчиков остаются как есть:
+    «Спальня Влажность: 43 %» и есть ответ на вопрос.
+    """
+    if short and name != "get_device_status":
+        return SHORT_REPLY
+    return text
+
 COLORS: dict[str, tuple[int, int, int]] = {
     "red": (255, 0, 0),
     "green": (0, 255, 0),

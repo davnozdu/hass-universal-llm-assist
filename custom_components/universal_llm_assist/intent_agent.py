@@ -39,6 +39,7 @@ from .intents import (
     openai_tools,
     parse_calls,
     pick_status_states,
+    command_speech,
     state_speech,
     summarize_states,
     system_prompt,
@@ -165,7 +166,9 @@ class LocalIntentHandler:
         if not actions:
             # The model answered with plain text: this is not a command it can run.
             return None
-        text, acted = await self._async_execute(user_input.conversation_id, actions, entities)
+        text, acted = await self._async_execute(
+            user_input.conversation_id, actions, entities, short=True
+        )
         if acted and self._learned is not None:
             status = self._learned.record(
                 user_input.text,
@@ -229,9 +232,18 @@ class LocalIntentHandler:
         return Action(function["name"], arguments) if isinstance(arguments, dict) else None
 
     async def _async_execute(
-        self, conversation_id: str, actions: list[Action], entities: list[Entity]
+        self,
+        conversation_id: str,
+        actions: list[Action],
+        entities: list[Entity],
+        short: bool = False,
     ) -> tuple[str, int]:
-        """Run the parsed calls; return the spoken text and how many calls actually ran."""
+        """Run the parsed calls; return the spoken text and how many calls actually ran.
+
+        `short` включается на пути локальной модели: она умеет только вызывать
+        инструменты и не умеет связно говорить, поэтому на выполненную команду
+        довольно короткого «Выполнено локально». Показания датчиков остаются как есть.
+        """
         if not actions:
             return "Не понял команду.", 0
         spoken: list[str] = []
@@ -247,7 +259,9 @@ class LocalIntentHandler:
                 spoken.append(speech)
                 continue
             acted += 1
-            spoken.append(speech)
+            reply = command_speech(action.name, speech, short)
+            if reply not in spoken:
+                spoken.append(reply)
         return " ".join(part for part in spoken if part), acted
 
     async def _async_run(self, conversation_id: str, action: Action, entities: list[Entity]) -> str:

@@ -245,3 +245,25 @@ class ServiceSensorTest(unittest.TestCase):
             "sensor.sun_next_dawn",
         ):
             self.assertFalse(intent.is_service_sensor(entity_id), entity_id)
+
+
+class ShortReplyTest(unittest.TestCase):
+    """Локальная модель не умеет говорить: на команду отвечаем «Выполнено локально»."""
+
+    def test_command_gets_short_reply(self):
+        self.assertEqual(
+            intent.command_speech("set_device_state", "Включаю свет в зале.", short=True),
+            intent.SHORT_REPLY,
+        )
+
+    def test_status_keeps_the_reading(self):
+        self.assertEqual(
+            intent.command_speech("get_device_status", "Спальня Влажность: 43 %.", short=True),
+            "Спальня Влажность: 43 %.",
+        )
+
+    def test_long_reply_when_not_short(self):
+        self.assertEqual(
+            intent.command_speech("set_device_state", "Включаю свет в зале."),
+            "Включаю свет в зале.",
+        )
