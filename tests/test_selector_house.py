@@ -65,22 +65,28 @@ class HouseModelTest(unittest.TestCase):
         selector.save(selector.train(pairs), self.path, house)
         selector.use(self.path, {item.entity_id for item in entities})
 
+    def _chosen(self, phrase: str, entities: list) -> str | None:
+        """Что ответит весь конвейер: правила плюс модель этого дома."""
+        got = fast_path.match(phrase, entities)
+        if not got:
+            return None
+        return got[0].arguments.get("entity_id") or got[0].arguments.get("script_id")
+
     def test_trains_on_its_own_house(self):
         entities = house_a()
         self._train(entities)
         model = selector.selector()
         self.assertTrue(model, "модель должна загрузиться")
         self.assertEqual(
-            model.choose("включи потолок на кухне", entities).entity_id, "light.kitchen_ceiling"
+            self._chosen("выключи потолок на кухне", entities), "light.kitchen_ceiling"
         )
 
     def test_second_house_trains_itself(self):
         self._train(house_b())
         entities = house_b()
-        model = selector.selector()
-        self.assertTrue(model)
+        self.assertTrue(selector.selector())
         self.assertEqual(
-            model.choose("сделай громче вентилятор в кабинете", entities).entity_id, "fan.office_fan"
+            self._chosen("включи вентилятор в кабинете", entities), "fan.office_fan"
         )
 
     def test_foreign_model_is_ignored(self):

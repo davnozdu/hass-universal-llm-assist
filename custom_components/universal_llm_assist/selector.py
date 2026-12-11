@@ -21,6 +21,7 @@ import re
 from collections.abc import Sequence
 from pathlib import Path
 
+from .decision import ASK_COST, WRONG_COST, decide
 from .intents import Entity
 
 GRAM_RANGE = (2, 5)
@@ -233,11 +234,14 @@ class Selector:
         by_id = {entity.entity_id: entity for entity in entities}
         if self.kind == "logistic":
             order = self.rank(text, list(by_id))
-            if not order or order[0][0] < self.p_min:
+            if not order:
                 return None
-            if len(order) > 1 and order[0][0] - order[1][0] < self.margin:
+            labels = [label for _, label in order]
+            probabilities = [value for value, _ in order]
+            index = decide(probabilities, ASK_COST, WRONG_COST)
+            if index is None:
                 return None
-            return by_id.get(order[0][1])
+            return by_id.get(labels[index])
         order = self.rank_raw(text, list(by_id))
         if not order:
             return None
@@ -246,7 +250,9 @@ class Selector:
             return None
         if len(order) > 1:
             second = max(order[1][0], 1e-9)
-            if 1.0 - second / best < self.margin:
+            # Тот же принцип, что у вероятностей: два кандидата делят уверенность,
+            # а действовать стоит, только если ошибка дороже лишнего вопроса.
+            if decide([best, second], ASK_COST, WRONG_COST) != 0:
                 return None
         return by_id.get(order[0][1])
 
