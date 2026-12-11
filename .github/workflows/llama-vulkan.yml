@@ -40,8 +40,9 @@ jobs:
             # (LayerSettingEXT из Vulkan 1.3.275+), поэтому берём свежие из Khronos.
             git clone --depth 1 https://github.com/KhronosGroup/Vulkan-Headers /vk-headers
             git clone --depth 1 https://github.com/KhronosGroup/Vulkan-Hpp /vk-hpp
-            mkdir -p /vk/include/vulkan
-            cp -r /vk-headers/include/vulkan/. /vk/include/vulkan/
+            mkdir -p /vk/include
+            # целиком: vulkan_core.h тянет include/vk_video/*.h
+            cp -r /vk-headers/include/. /vk/include/
             # в Vulkan-Hpp раскладка менялась: заголовки то в include/vulkan, то в vulkan/
             if [ -d /vk-hpp/include/vulkan ]; then
               cp -r /vk-hpp/include/vulkan/. /vk/include/vulkan/
