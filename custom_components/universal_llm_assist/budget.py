@@ -14,7 +14,9 @@ from __future__ import annotations
 import time
 from typing import Any
 
-DEFAULT_BUDGET = 8.0
+# Средний тёплый разбор на Celeron N5095 — 3.5 с (медиана 3.1, p90 4.7).
+# 4 секунды покрывают четыре фразы из пяти, остальные уходят в облако.
+DEFAULT_BUDGET = 4.0
 MIN_BUDGET = 2.0
 MAX_BUDGET = 60.0
 

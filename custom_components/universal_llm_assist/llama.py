@@ -42,12 +42,16 @@ class LlamaServer:
         threads: int = 4,
         context: int = 16384,
         parallel: int = 1,
+        pin_memory: bool = True,
+        ubatch: int = 1024,
     ) -> None:
         self._binary = binary
         self._model = model
         self._threads = threads
         self._context = context
         self._parallel = parallel
+        self._pin_memory = pin_memory
+        self._ubatch = ubatch
         self._proc: asyncio.subprocess.Process | None = None
         self._lock = asyncio.Lock()
         self._stderr_task: asyncio.Task | None = None
@@ -82,6 +86,11 @@ class LlamaServer:
             "--port", str(self.port),
             "--ctx-size", str(self._context),
             "--threads", str(self._threads),
+            # Разбор промпта идёт батчами: на слабом CPU крупный батч заметно быстрее.
+            "--threads-batch", str(self._threads),
+            "--ubatch-size", str(self._ubatch),
+            # Держим веса в оперативной памяти: модель не выгружается и не уходит в своп.
+            *(["--load-mode", "mlock"] if self._pin_memory else []),
             "--parallel", str(self._parallel),
             "--jinja",
             "--no-webui",
