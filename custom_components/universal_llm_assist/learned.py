@@ -109,6 +109,41 @@ class LearnedRules:
             return rule["status"]
         return None
 
+    def clear(self) -> int:
+        """Сбросить всё выученное и начать с чистого листа."""
+        count = len(self._rules)
+        self._rules.clear()
+        self.dirty = count > 0
+        return count
+
+    def drop_invalid(self, known_entities: Iterable[str]) -> int:
+        """Убрать правила, которые ссылаются на исчезнувшие сущности."""
+        ids = set(known_entities)
+        gone = [
+            key
+            for key, rule in self._rules.items()
+            if not self._entities_ok([(item[0], item[1]) for item in rule["actions"]], ids)
+        ]
+        for key in gone:
+            del self._rules[key]
+        self.dirty = self.dirty or bool(gone)
+        return len(gone)
+
+    def replace(self, phrase: str, actions: Sequence[Sequence[Any]], active: bool) -> bool:
+        """Переписать правило свежим ответом модели: старый вызов был неверным."""
+        rule = self._rules.get(phrase_key(phrase))
+        if rule is None or not actions:
+            return False
+        signature = actions_key(actions)
+        if rule["signature"] == signature:
+            return False
+        rule["actions"] = [[item[0], dict(item[1])] for item in actions]
+        rule["signature"] = signature
+        rule["status"] = "active" if active else "pending"
+        rule["fixed_at"] = time.time()
+        self.dirty = True
+        return True
+
     def approve(self, phrase: str) -> bool:
         key = phrase_key(phrase)
         rule = self._rules.get(key)

@@ -94,3 +94,25 @@ def test_forget_removes_rule():
     assert rules.forget("включи свет в зале") is True
     assert rules.rules() == []
     assert rules.forget("включи свет в зале") is False
+
+
+def test_clear_and_drop_invalid():
+    rules = learned.LearnedRules()
+    repeat(rules, "включи свет в зале", TURN_ON, learned.THRESHOLD)
+    repeat(rules, "горит ли свет в зале", STATUS, learned.THRESHOLD)
+    assert rules.drop_invalid(["light.zal"]) == 0
+    assert rules.drop_invalid(["light.spalnia"]) == 2
+    assert rules.rules() == []
+    assert rules.clear() == 0
+
+
+def test_replace_fixes_a_wrong_rule():
+    rules = learned.LearnedRules()
+    repeat(rules, "включи свет в зале", TURN_ON, learned.THRESHOLD)
+    rules.approve("включи свет в зале")
+    better = [("set_device_state", {"entity_id": "light.zal", "service": "toggle"})]
+    assert rules.replace("включи свет в зале", better, active=False) is True
+    assert rules.lookup("включи свет в зале", ENTITIES) is None
+    assert rules.rules()[0]["status"] == "pending"
+    rules.approve("включи свет в зале")
+    assert rules.lookup("включи свет в зале", ENTITIES) == better

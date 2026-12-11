@@ -70,6 +70,15 @@ async def _async_learned_service(call) -> dict:
     phrase = call.data.get("phrase", "")
     if action == "list":
         return {"rules": rules.rules()}
+    if action == "reset":
+        from .review import async_reset_learned
+
+        count = await async_reset_learned(hass)
+        return {"removed": count, "rules": rules.rules()}
+    if action == "review":
+        from .review import async_review_learned
+
+        return await async_review_learned(hass)
     if action == "approve":
         if not rules.approve(phrase):
             raise HomeAssistantError(f"Не нашёл выученную фразу: {phrase}")
@@ -79,7 +88,13 @@ async def _async_learned_service(call) -> dict:
     await async_save_learned(hass)
     return {"rules": rules.rules()}
 
-PLATFORMS = [Platform.CONVERSATION, Platform.STT, Platform.TTS, Platform.UPDATE]
+PLATFORMS = [
+    Platform.BUTTON,
+    Platform.CONVERSATION,
+    Platform.STT,
+    Platform.TTS,
+    Platform.UPDATE,
+]
 
 
 def local_runtime(hass: HomeAssistant, entry: ConfigEntry) -> LocalVoiceRuntime | None:
@@ -130,7 +145,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             _async_learned_service,
             schema=vol.Schema(
                 {
-                    vol.Required("action"): vol.In(["list", "approve", "forget"]),
+                    vol.Required("action"): vol.In(
+                        ["list", "approve", "forget", "reset", "review"]
+                    ),
                     vol.Optional("phrase", default=""): str,
                 }
             ),

@@ -167,6 +167,25 @@ class LocalIntentHandler:
                 await self._on_learned()
         return self._result(user_input, text) if acted else None
 
+    async def async_dry_run(self, phrase: str, entities: list[Entity]) -> list[Action] | None:
+        """Тот же разбор фразы, но без выполнения: нужен проверке выученных правил."""
+        fast = fast_match(phrase, entities) if self._settings.fast else None
+        if fast:
+            return fast
+        if self._llama is None:
+            return None
+        try:
+            url = await self._llama.ensure()
+            message = await self._client.async_chat(url, system_prompt(entities), phrase)
+        except LocalModelError as err:
+            LOGGER.warning("%s", err)
+            return None
+        actions = [self._action_from_tool_call(call) for call in (message.get("tool_calls") or [])]
+        actions = [action for action in actions if action is not None]
+        if not actions:
+            actions = parse_calls(str(message.get("content") or ""))
+        return actions or None
+
     @staticmethod
     def _result(
         user_input: conversation.ConversationInput, speech: str, keep: bool = True
@@ -443,7 +462,8 @@ def entities_of(hass: HomeAssistant) -> list[Entity]:
         if entry is not None and entry.disabled_by is not None:
             continue
         area_id = entry.area_id if entry else None
-        area_name = areas.async_get_area(area_id).name if area_id else None
+        area = areas.async_get_area(area_id) if area_id else None
+        area_name = area.name if area is not None else None
         result.append(
             Entity(
                 entity_id=state.entity_id,

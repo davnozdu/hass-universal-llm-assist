@@ -6,7 +6,9 @@ learned:
   fields:
     action:
       name: Действие
-      description: list — показать, approve — включить, forget — удалить
+      description: >-
+        list — показать выученное, approve — включить фразу, forget — удалить одну фразу,
+        reset — забыть всё, review — прогнать через модель и починить
       required: true
       selector:
         select:
@@ -14,6 +16,8 @@ learned:
             - list
             - approve
             - forget
+            - reset
+            - review
     phrase:
       name: Фраза
       description: Фраза как её произносят (для approve и forget)
