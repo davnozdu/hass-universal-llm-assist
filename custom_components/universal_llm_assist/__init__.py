@@ -285,16 +285,21 @@ async def _async_prime_model(
     )
     try:
         entities = entities_of(hass)
+        prompt = system_prompt(entities)
         LOGGER.warning(
-            "Priming the local intent model with %d entities: %s",
+            "Прогрев модели: %d устройств, промпт %d символов",
             len(entities),
-            ", ".join(item.entity_id for item in entities),
+            len(prompt),
         )
-        await client.async_chat(server.url, system_prompt(entities), "включи свет в зале")
+        import time
+
+        started = time.monotonic()
+        await client.async_chat(server.url, prompt, "включи свет в зале")
+        LOGGER.warning("Прогрев закончен за %.0f с", time.monotonic() - started)
     except Exception as err:  # noqa: BLE001 - warm-up must never break the setup
         LOGGER.warning("Local intent warm-up skipped: %s", err, exc_info=True)
         return
-    LOGGER.warning("Local intent model is primed with %d entities", len(entities))
+    LOGGER.warning("Модель прогрета: %d устройств", len(entities))
 
 
 async def async_update_options(hass: HomeAssistant, entry: ConfigEntry) -> None:
