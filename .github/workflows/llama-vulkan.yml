@@ -31,8 +31,13 @@ jobs:
           mkdir -p out
           docker run --rm -v "$PWD/out:/out" -e LLAMA_REF="$LLAMA_REF" alpine:3.20 sh -c '
             set -e
-            apk add --no-cache build-base cmake git linux-headers \
-              vulkan-loader-dev vulkan-headers shaderc
+            apk add --no-cache build-base cmake git linux-headers
+            # Vulkan-заголовки и компилятор шейдеров: CMake требует SPIRV-Headers
+            for pkg in vulkan-loader-dev vulkan-headers shaderc spirv-headers spirv-tools glslang; do
+              apk add --no-cache "$pkg" || echo "пакет $pkg недоступен"
+            done
+            ls /usr/share/cmake/Modules 2>/dev/null | grep -i spirv || true
+            ls /usr/lib/cmake 2>/dev/null | head -20 || true
             git clone --depth 1 --branch "$LLAMA_REF" https://github.com/ggml-org/llama.cpp src
             cmake -S src -B src/build \
               -DCMAKE_BUILD_TYPE=Release \

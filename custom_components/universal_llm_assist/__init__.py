@@ -20,7 +20,7 @@ from .const import (
     DOMAIN,
     LOCAL_PROVIDER,
 )
-from .engine import EngineError, binary_path
+from .engine import EngineError, binary_path, optional_binary, vulkan_env
 from .learned import LearnedRules
 from .llama import LlamaError, LlamaServer
 from .local_voice import LocalVoiceRuntime
@@ -29,6 +29,7 @@ from .local_voice_const import (
     CONF_THREADS,
     DEFAULTS,
     INTENT_BINARY,
+    INTENT_BINARY_VULKAN,
     INTENT_MODELS,
     MODELS_DIR,
 )
@@ -122,7 +123,33 @@ async def async_start_llama(
         LOGGER.error("Local intent model is not available: %s", err)
         return None
     threads = int(settings.get(CONF_THREADS, DEFAULTS[CONF_THREADS]))
-    server = LlamaServer(binary, directory / INTENT_MODELS[0].name, threads=threads)
+    gpu_layers = int(settings.get(CONF_LOCAL_GPU, LOCAL_GPU_LAYERS) or 0)
+    extra_env: dict[str, str] = {}
+    if gpu_layers > 0:
+        # Второй движок: тот же сервер, собранный с Vulkan. Один бинарь умеет оба
+        # режима — сколько слоёв отдать видеокарте, решает -ngl.
+        vulkan = optional_binary(INTENT_BINARY_VULKAN)
+        if vulkan is not None:
+            binary = vulkan
+            extra_env = vulkan_env()
+            LOGGER.warning(
+                "Локальная модель: Vulkan-сборка, слоёв на видеокарту %s%s",
+                gpu_layers,
+                "" if extra_env else " (драйвер Mesa не найден — будет процессор)",
+            )
+        else:
+            LOGGER.warning(
+                "Слои для GPU заданы (%s), но сборки %s нет — работаю процессором",
+                gpu_layers,
+                INTENT_BINARY_VULKAN,
+            )
+    server = LlamaServer(
+        binary,
+        directory / INTENT_MODELS[0].name,
+        threads=threads,
+        gpu_layers=gpu_layers if extra_env else 0,
+        extra_env=extra_env,
+    )
     try:
         await server.start()
     except LlamaError as err:

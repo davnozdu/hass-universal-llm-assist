@@ -9,6 +9,7 @@ Home Assistant container only.
 from __future__ import annotations
 
 import asyncio
+import os
 import logging
 import socket
 from pathlib import Path
@@ -44,6 +45,8 @@ class LlamaServer:
         parallel: int = 1,
         pin_memory: bool = True,
         ubatch: int = 1024,
+        gpu_layers: int = 0,
+        extra_env: dict[str, str] | None = None,
     ) -> None:
         self._binary = binary
         self._model = model
@@ -52,6 +55,8 @@ class LlamaServer:
         self._parallel = parallel
         self._pin_memory = pin_memory
         self._ubatch = ubatch
+        self._gpu_layers = gpu_layers
+        self._extra_env = extra_env or {}
         self._proc: asyncio.subprocess.Process | None = None
         self._lock = asyncio.Lock()
         self._stderr_task: asyncio.Task | None = None
@@ -92,13 +97,17 @@ class LlamaServer:
             # Держим веса в оперативной памяти: модель не выгружается и не уходит в своп.
             *(["--load-mode", "mlock"] if self._pin_memory else []),
             "--parallel", str(self._parallel),
+            # -ngl 0 — чисто процессорный режим того же бинаря с Vulkan.
+            "--n-gpu-layers", str(self._gpu_layers),
             "--jinja",
             "--no-webui",
             "--log-colors", "off",
         ]
         LOGGER.info("Starting intent model on %s", self.port)
+        env = {**os.environ, **self._extra_env} if self._extra_env else None
         self._proc = await asyncio.create_subprocess_exec(
             *args,
+            env=env,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
             stdin=asyncio.subprocess.DEVNULL,

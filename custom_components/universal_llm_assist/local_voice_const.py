@@ -73,3 +73,5 @@ MODEL_INTENT = ModelFile(
 MODELS = (MODEL_ASR, MODEL_VAD, MODEL_TTS)
 INTENT_MODELS = (MODEL_INTENT,)
 INTENT_BINARY = "llama-server"
+# Отдельная сборка того же сервера с Vulkan: кладётся рядом, в релиз не входит.
+INTENT_BINARY_VULKAN = "llama-server-vulkan"

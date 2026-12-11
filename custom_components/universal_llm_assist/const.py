@@ -23,6 +23,9 @@ CONF_FISH_EMOTION = "fish_emotion"
 CONF_LOCAL_MODEL = "local_intent_model"
 CONF_LOCAL_TIMEOUT = "local_intent_timeout"
 CONF_LOCAL_BUDGET = "local_intent_budget"
+# Слои, отданные видеокарте: 0 — только процессор. Ненулевое значение включает
+# второй движок (llama-server-vulkan) и передаётся в llama.cpp как -ngl.
+CONF_LOCAL_GPU = "local_gpu_layers"
 CONF_LOCAL_FAST = "local_intent_fast"
 CONF_LEARNED_REVIEW = "learned_review"
 LEARNED_REVIEW_OFF = "off"
@@ -64,4 +67,5 @@ LOCAL_MODEL_NAME = "functiongemma-ha-ru"
 LOCAL_TIMEOUT = 10
 # Сколько секунд ждём модель на одну фразу. Настройка: слабый сервер — больше.
 LOCAL_BUDGET = 4.0
+LOCAL_GPU_LAYERS = 0
 LOCAL_CONTEXT = 2048

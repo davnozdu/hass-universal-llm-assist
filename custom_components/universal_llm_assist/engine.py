@@ -25,6 +25,33 @@ class EngineError(Exception):
     """A speech engine failed."""
 
 
+def optional_binary(name: str, machine: str | None = None) -> Path | None:
+    """Bundled executable if it exists — for engines shipped outside the release."""
+    arch = ARCHES.get((machine or platform.machine()).lower())
+    if arch is None:
+        return None
+    path = BIN_DIR / arch / name
+    if not path.is_file():
+        return None
+    if not os.access(path, os.X_OK):
+        path.chmod(0o755)
+    return path
+
+
+def vulkan_env(machine: str | None = None) -> dict[str, str]:
+    """Environment for the Vulkan build: Mesa's Intel driver, if we shipped it.
+
+    Home Assistant's image has the Vulkan loader but no ICD for the host GPU, so the
+    driver travels with the integration. Without it the binary silently stays on CPU.
+    """
+    arch = ARCHES.get((machine or platform.machine()).lower()) or "x86_64"
+    directory = BIN_DIR / arch / "vulkan"
+    icd = directory / "intel_icd.x86_64.json"
+    if not icd.is_file():
+        return {}
+    return {"VK_ICD_FILENAMES": str(icd), "VK_DRIVER_FILES": str(icd)}
+
+
 def binary_path(name: str, machine: str | None = None) -> Path:
     """Return the bundled executable for this CPU and make sure it can run."""
     arch = ARCHES.get((machine or platform.machine()).lower())
