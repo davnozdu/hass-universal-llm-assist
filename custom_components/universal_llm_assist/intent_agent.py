@@ -304,14 +304,23 @@ class LocalIntentHandler:
 
         if fast:
             LOGGER.debug("fast path: %s", phrase)
-            return await self._async_run_actions(user_input, fast, entities, phrase)
+            known = (
+                self._learned.lookup(phrase, [item.entity_id for item in entities])
+                if self._learned is not None
+                else None
+            )
+            return await self._async_run_actions(
+                user_input, fast, entities, phrase, ask=False if known else None
+            )
 
         if self._learned is not None:
             known = self._learned.lookup(phrase, [item.entity_id for item in entities])
             if known:
                 LOGGER.debug("learned rule: %s", phrase)
                 actions = [Action(name, dict(arguments)) for name, arguments in known]
-                result = await self._async_run_actions(user_input, actions, entities, phrase, learn=False)
+                result = await self._async_run_actions(
+                    user_input, actions, entities, phrase, learn=False, ask=False
+                )
                 if result is not None:
                     return result
 
@@ -367,9 +376,14 @@ class LocalIntentHandler:
         phrase: str,
         short: bool = False,
         learn: bool = True,
+        ask: bool | None = None,
     ) -> conversation.ConversationResult | None:
-        """Выполнить вызовы и, если включён режим подтверждения, спросить «верно?»."""
-        snapshot = snapshot_states(self.hass, actions) if self._settings.confirm else []
+        """Выполнить вызовы и, если включён режим подтверждения, спросить «верно?».
+
+        `ask=False` — команда уже подтверждена трижды: спрашивать больше не о чем.
+        """
+        ask = self._settings.confirm if ask is None else ask
+        snapshot = snapshot_states(self.hass, actions) if ask else []
         pairs = [(item.name, dict(item.arguments)) for item in actions]
         text, acted = await self._async_execute(
             user_input.conversation_id, actions, entities, short=short
@@ -382,7 +396,7 @@ class LocalIntentHandler:
         if all(item.name in READ_ONLY_ACTIONS for item in actions):
             return self._result(user_input, text)
         if learn and self._learned is not None:
-            if self._settings.confirm:
+            if ask:
                 # Молчание считается «да»: подтверждение пишем сразу, а «нет» снимает его.
                 status = self._learned.confirm(
                     phrase, pairs, [item.entity_id for item in entities]
@@ -405,7 +419,7 @@ class LocalIntentHandler:
                     )
                 if status and self._on_learned is not None:
                     await self._on_learned()
-        if self._settings.confirm:
+        if ask:
             text = f"{text} Верно?"
         return self._result(user_input, text)
 
