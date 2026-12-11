@@ -476,6 +476,45 @@ def is_service_switch(entity: Entity) -> bool:
 SOFT_PLACE_DOMAINS = frozenset({"media_player", "script", "scene", "remote", "camera"})
 
 
+def implied_places(text: str, entities: Sequence[Entity], places: Sequence[str]) -> list[str]:
+    """Комната без предлога: «в туалете и ванной» — «ванная» тоже место.
+
+    Признак аккуратный, чтобы «включи свет и телевизор» не превратилось в две комнаты:
+    слово после «и» считается комнатой, только если оно называет комнату у приборов
+    и само по себе не является названием прибора («Телевизор» — является).
+    """
+    if len(places) != 1:
+        return []
+    words = text.split()
+    found: list[str] = []
+    names = {normalize(entity.name) for entity in entities if entity.domain in CONTROLLABLE}
+    for index, word in enumerate(words[:-1]):
+        if word not in ("и", "или"):
+            continue
+        candidate = words[index + 1]
+        if (
+            candidate in PLACE_PREPOSITIONS
+            or len(candidate) < 4
+            or candidate in FILLER
+            or candidate in GENERIC
+            or candidate in ACTION_FORMS
+            or candidate in places
+            or candidate in found
+        ):
+            continue
+        if candidate in names:
+            # Это название прибора целиком («телевизор»), а не комната.
+            continue
+        rooms = [
+            entity
+            for entity in entities
+            if entity.domain in CONTROLLABLE and names_place(entity, candidate)
+        ]
+        if rooms:
+            found.append(candidate)
+    return found
+
+
 def tie_candidates(
     phrase: str, entities: Sequence[Entity], domain: str | None = None
 ) -> tuple[Entity | None, list[Entity]]:
@@ -754,6 +793,8 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
     if not text:
         return None
     places = place_words(text)
+    if len(places) == 1:
+        places = places + implied_places(text, entities, places)
 
     # Две комнаты в одной фразе: «включи свет в туалете и в ванной».
     # Каждая комната разбирается отдельно и тем же набором правил; если хоть одна
@@ -761,8 +802,13 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
     if len(places) >= 2:
         picked: list[str] = []
         for place in places:
-            rest = " ".join(word for word in text.split() if word == place or word not in set(places))
-            target, tied = tie_candidates(rest, entities)
+            rest = [word for word in text.split() if word == place or word not in set(places)]
+            # «в туалете и ванной»: у второй комнаты предлога нет, а без него место
+            # не считается местом и комнаты в споре не различаются. Возвращаем предлог.
+            at = rest.index(place) if place in rest else -1
+            if at > 0 and rest[at - 1] not in PLACE_PREPOSITIONS:
+                rest.insert(at, "в")
+            target, tied = tie_candidates(" ".join(rest), entities)
             if target is None or tied:
                 picked = []
                 break

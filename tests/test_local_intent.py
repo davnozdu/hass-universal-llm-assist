@@ -206,6 +206,20 @@ class TwoRoomsTest(unittest.TestCase):
         self.assertEqual(actions[0].arguments["service"], "turn_off")
         self.assertEqual(len(actions[0].arguments["entity_ids"]), 2)
 
+    def test_second_room_without_preposition(self):
+        actions = fast_path.match("включи свет в туалете и ванной", ROOMS)
+        self.assertEqual(sorted(actions[0].arguments["entity_ids"]),
+                         ["light.svet_tualet_nightlight", "light.svet_vanna"])
+
+    def test_second_room_without_preposition_for_nightlights(self):
+        actions = fast_path.match("включи ночник в туалете и ванной", ROOMS)
+        self.assertEqual(sorted(actions[0].arguments["entity_ids"]),
+                         ["light.svet_tualet_nightlight", "light.svet_vanna_nightlight"])
+
+    def test_device_after_and_is_not_a_room(self):
+        # «... и телевизор» — это прибор, а не вторая комната.
+        self.assertIsNone(fast_path.match("включи свет в зале и телевизор", ENTITIES))
+
     def test_verb_is_not_a_device_name(self):
         # В доме есть сценарий «Выключи зал»: глагол не должен уводить фразу на него.
         actions = fast_path.match("выключи свет в туалете", ROOMS)
