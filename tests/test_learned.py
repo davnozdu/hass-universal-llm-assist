@@ -154,3 +154,10 @@ def test_temperature_phrase_rejects_light():
     rules = learned.LearnedRules()
     for _ in range(learned.THRESHOLD):
         assert rules.record("какая температура в зале", WRONG, LIGHT) is None
+
+
+def test_dry_word_rejects_light_too():
+    rules = learned.LearnedRules()
+    for _ in range(learned.THRESHOLD):
+        assert rules.record("насколько сухо в спальне", WRONG, LIGHT) is None
+    assert rules.rules() == []

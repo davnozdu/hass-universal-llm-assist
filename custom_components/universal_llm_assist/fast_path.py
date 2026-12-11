@@ -202,7 +202,7 @@ def light_domain_only(entities: Sequence[Entity]) -> list[Entity]:
 
 
 SENSOR_KIND_WORDS = {
-    "humidity": ("влажност", "влажно", "сыро"),
+    "humidity": ("влажност", "влажно", "сыро", "сухо", "сухой", "humid"),
     "temperature": ("температур", "градус", "тепло", "холодно", "жарко"),
     "carbon_dioxide": ("углекисл", "co2", "со2"),
 }
@@ -300,6 +300,9 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
             "влажно",
             "влажность",
             "сыро",
+            "сухо",
+            "сухой",
+            "сушь",
             "температура",
             "жарко ли",
             "холодно ли",
