@@ -67,7 +67,13 @@
           "fish_browser_preview": "Прослушать голос в браузере",
           "local_voice": "Локальный голос (распознавание и озвучка без облака)",
           "local_fast": "Первый этап: разбор фразы без модели",
-          "local_model_enabled": "Второй этап: локальная модель"
+          "local_model_enabled": "Второй этап: локальная модель",
+          "local_confirm": "Подтверждение команд",
+          "local_confirm_window": "Сколько ждать ответа",
+          "local_escalation": "Сложные запросы отправлять в облако",
+          "local_budget": "Бюджет ответа, секунды",
+          "local_gpu": "Видеокарта для модели",
+          "learned_review": "Проверка выученных команд"
         },
         "description": "Ключ {provider_name} сохранён: {llm_key_status}. Ключ Fish Audio сохранён: {fish_key_status}. Галочка означает, что ключ сохранён в Home Assistant."
       },

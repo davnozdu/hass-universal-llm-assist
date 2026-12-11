@@ -67,7 +67,13 @@
           "fish_browser_preview": "Listen to voice in browser",
           "local_voice": "Local voice (recognition and speech without the cloud)",
           "local_fast": "Stage one: match the phrase without the model",
-          "local_model_enabled": "Stage two: the local model"
+          "local_model_enabled": "Stage two: the local model",
+          "local_confirm": "Command confirmation",
+          "local_confirm_window": "How long to wait",
+          "local_escalation": "Send difficult requests to the cloud",
+          "local_budget": "Answer budget, seconds",
+          "local_gpu": "GPU for the model",
+          "learned_review": "Review learned commands"
         },
         "description": "{provider_name} key saved: {llm_key_status}. Fish Audio key saved: {fish_key_status}. A check mark means the key is stored in Home Assistant."
       },
