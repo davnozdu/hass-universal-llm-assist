@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import difflib
+import json
 import time
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -93,8 +94,10 @@ def duplicate_keys(rules: Iterable[Mapping[str, Any]]) -> list[str]:
     by_key = {phrase_key(str(rule["phrase"])): rule for rule in rules}
     groups: dict[tuple, list[str]] = {}
     for key, rule in by_key.items():
+        # Значения бывают списками («свет в туалете и ванной» — entity_ids), поэтому
+        # в ключ идёт JSON-строка: кортеж из списка не хешируется.
         actions = tuple(
-            (str(item[0]), tuple(sorted(dict(item[1]).items())))
+            (str(item[0]), json.dumps(dict(item[1]), sort_keys=True, ensure_ascii=False))
             for item in rule.get("actions") or []
         )
         if not actions:

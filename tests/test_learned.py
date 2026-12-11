@@ -257,3 +257,30 @@ def test_duplicates_do_not_merge_other_rooms():
     })
     assert rules.drop_duplicates() == 0
     assert len(rules.rules()) == 2
+
+
+def test_duplicates_with_entity_list_do_not_crash():
+    # «Свет в туалете и ванной» хранит entity_ids списком — ключ должен строиться.
+    pair = [("set_device_state", {"entity_ids": ["light.a", "light.b"], "service": "turn_on"})]
+    rules = learned.LearnedRules({
+        "включи свет в туалете и ванной": {
+            "phrase": "включи свет в туалете и ванной",
+            "actions": [[name, dict(arg)] for name, arg in pair],
+            "signature": learned.actions_key(pair),
+            "count": 2,
+            "status": "watching",
+            "first_seen": 1.0,
+            "last_seen": 2.0,
+        },
+        "включи свет в туалете и в ванной": {
+            "phrase": "включи свет в туалете и в ванной",
+            "actions": [[name, dict(arg)] for name, arg in pair],
+            "signature": learned.actions_key(pair),
+            "count": 1,
+            "status": "watching",
+            "first_seen": 1.0,
+            "last_seen": 2.0,
+        },
+    })
+    assert rules.drop_duplicates() == 1
+    assert len(rules.rules()) == 1
