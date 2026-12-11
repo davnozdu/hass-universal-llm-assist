@@ -230,7 +230,8 @@
       "options": {
         "off": "never",
         "daily": "once a day",
-        "weekly": "once a week"
+        "weekly": "once a week",
+        "monthly": "once a month"
       }
     }
   }

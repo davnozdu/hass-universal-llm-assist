@@ -27,6 +27,7 @@ CONF_LEARNED_REVIEW = "learned_review"
 LEARNED_REVIEW_OFF = "off"
 LEARNED_REVIEW_DAILY = "daily"
 LEARNED_REVIEW_WEEKLY = "weekly"
+LEARNED_REVIEW_MONTHLY = "monthly"
 CONF_LOCAL_FALLBACK = "local_cloud_fallback"
 CONF_LOCAL_FALLBACK_ENTRY = "local_cloud_fallback_entry"
 

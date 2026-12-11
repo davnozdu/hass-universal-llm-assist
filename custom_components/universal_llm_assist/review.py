@@ -49,6 +49,27 @@ def _notify(hass: HomeAssistant, message: str, notification_id: str) -> None:
     )
 
 
+def _drop_dead_entities(hass: HomeAssistant) -> list[str]:
+    """Убрать из реестра свои же сущности, которых больше нет.
+
+    Прошлые сборки оставляли после себя кнопки вида «…_2»: записи в реестре живы,
+    сущностей за ними нет. Трогаем только свою платформу и только то, что не
+    отключено вручную, — чужие записи не наше дело.
+    """
+    from homeassistant.helpers import entity_registry as er
+
+    registry = er.async_get(hass)
+    dead: list[str] = []
+    for entry in list(registry.entities.values()):
+        if entry.platform != DOMAIN or entry.disabled_by is not None:
+            continue
+        if entry.entity_id in hass.states.async_entity_ids():
+            continue
+        dead.append(entry.entity_id)
+        registry.async_remove(entry.entity_id)
+    return dead
+
+
 async def async_reset_learned(hass: HomeAssistant) -> int:
     """Забыть всё выученное."""
     from . import async_get_learned, async_save_learned
@@ -167,7 +188,12 @@ async def _async_review_locked(hass: HomeAssistant) -> dict:
     rules = await async_get_learned(hass)
     if not rules.rules():
         LOGGER.debug("проверка выученного: список пуст")
-        return {"checked": 0, "fixed": [], "doubted": [], "dropped": 0}
+        duplicates = rules.drop_duplicates()
+        dead = _drop_dead_entities(hass)
+        if duplicates or dead:
+            await async_save_learned(hass)
+        return {"checked": 0, "fixed": [], "doubted": [], "dropped": 0,
+                "duplicates": duplicates, "dead_entities": dead}
     if _local_entry(hass) is None and _cloud_entry(hass) is None:
         LOGGER.debug("проверка выученного: нет ни локальной, ни облачной модели — пропускаю")
         return {"skipped": "no model"}
@@ -175,6 +201,8 @@ async def _async_review_locked(hass: HomeAssistant) -> dict:
     known = [item.entity_id for item in entities]
 
     dropped = rules.drop_invalid(known)
+    duplicates = rules.drop_duplicates()
+    dead = _drop_dead_entities(hass)
 
     fixed: list[str] = []
     doubted: list[str] = []
@@ -203,11 +231,14 @@ async def _async_review_locked(hass: HomeAssistant) -> dict:
 
     total = len(rules.rules())
     LOGGER.warning(
-        "Проверка выученного: просмотрено %s, исправлено %s, снято с применения %s, удалено %s, всего %s",
+        "Проверка выученного: просмотрено %s, исправлено %s, снято с применения %s, "
+        "удалено %s, дублей %s, мёртвых записей %s, всего %s",
         checked,
         len(fixed),
         len(doubted),
         dropped,
+        duplicates,
+        len(dead),
         total,
     )
     lines = [
@@ -215,10 +246,19 @@ async def _async_review_locked(hass: HomeAssistant) -> dict:
         f"Удалено из-за исчезнувших устройств: {dropped}.",
         f"Исправлено свежим ответом модели: {len(fixed)}.",
         f"Снято с применения (модель больше не уверена): {len(doubted)}.",
+        f"Убрано дублей: {duplicates}.",
+        f"Убрано мёртвых записей реестра: {len(dead)}.",
     ]
     for phrase in fixed[:10]:
         lines.append(f"• починено: {phrase}")
     for phrase in doubted[:10]:
         lines.append(f"• под вопросом: {phrase}")
     _notify(hass, "\n".join(lines), "ula_learned_review")
-    return {"checked": checked, "fixed": fixed, "doubted": doubted, "dropped": dropped}
+    return {
+        "checked": checked,
+        "fixed": fixed,
+        "doubted": doubted,
+        "dropped": dropped,
+        "duplicates": duplicates,
+        "dead_entities": dead,
+    }

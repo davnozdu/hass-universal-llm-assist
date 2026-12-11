@@ -31,6 +31,7 @@ from .const import (
     CONF_LEARNED_REVIEW,
     LEARNED_REVIEW_DAILY,
     LEARNED_REVIEW_OFF,
+    LEARNED_REVIEW_MONTHLY,
     LEARNED_REVIEW_WEEKLY,
     CONF_LOCAL_FALLBACK,
     CONF_LOCAL_FALLBACK_ENTRY,
@@ -300,7 +301,12 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
                 {
                     vol.Required(CONF_LEARNED_REVIEW, default=current): SelectSelector(
                         SelectSelectorConfig(
-                            options=[LEARNED_REVIEW_OFF, LEARNED_REVIEW_DAILY, LEARNED_REVIEW_WEEKLY],
+                            options=[
+                                LEARNED_REVIEW_OFF,
+                                LEARNED_REVIEW_DAILY,
+                                LEARNED_REVIEW_WEEKLY,
+                                LEARNED_REVIEW_MONTHLY,
+                            ],
                             translation_key="learned_review",
                             mode=SelectSelectorMode.DROPDOWN,
                         )

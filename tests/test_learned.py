@@ -161,3 +161,31 @@ def test_dry_word_rejects_light_too():
     for _ in range(learned.THRESHOLD):
         assert rules.record("насколько сухо в спальне", WRONG, LIGHT) is None
     assert rules.rules() == []
+
+
+def test_duplicates_are_dropped():
+    rules = learned.LearnedRules()
+    turn_on = [("set_device_state", {"entity_id": "light.zal", "service": "turn_on"})]
+    for phrase in (
+        "включи свет в зале",
+        "включи, пожалуйста, свет в зале",
+        "включи свет в спальне",
+    ):
+        for _ in range(learned.THRESHOLD):
+            rules.record(phrase, turn_on, LIGHT)
+    assert rules.drop_duplicates() == 1
+    assert sorted(item["phrase"] for item in rules.rules()) == [
+        "включи свет в зале",
+        "включи свет в спальне",
+    ]
+
+
+def test_different_actions_are_not_duplicates():
+    rules = learned.LearnedRules()
+    on = [("set_device_state", {"entity_id": "light.zal", "service": "turn_on"})]
+    off = [("set_device_state", {"entity_id": "light.zal", "service": "turn_off"})]
+    for _ in range(learned.THRESHOLD):
+        rules.record("включи свет в зале", on, LIGHT)
+        rules.record("выключи свет в зале", off, LIGHT)
+    assert rules.drop_duplicates() == 0
+    assert len(rules.rules()) == 2

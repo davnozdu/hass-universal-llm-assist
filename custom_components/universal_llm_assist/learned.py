@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 # Действия, которые ничего не меняют в доме: их можно выучить без спроса.
 READ_ONLY = frozenset({"get_device_status"})
@@ -80,6 +80,39 @@ def looks_plausible(phrase: str, actions: Iterable[Sequence[Any]], known: Iterab
             continue
         return False
     return True
+
+
+def duplicate_keys(rules: Iterable[Mapping[str, Any]]) -> list[str]:
+    """Ключи правил, которые дублируют другое правило того же содержания.
+
+    Два правила с одинаковыми вызовами и почти одинаковой фразой («включи свет в зале»
+    и «включи, пожалуйста, свет в зале») — это один и тот же кэш, просто записанный
+    дважды. Оставляем то, где фраза полнее и счётчик больше, остальное — на удаление.
+    """
+    by_key = {phrase_key(str(rule["phrase"])): rule for rule in rules}
+    groups: dict[tuple, list[str]] = {}
+    for key, rule in by_key.items():
+        actions = tuple(
+            (str(item[0]), tuple(sorted(dict(item[1]).items())))
+            for item in rule.get("actions") or []
+        )
+        if not actions:
+            continue
+        groups.setdefault(actions, []).append(key)
+
+    doomed: list[str] = []
+    for keys in groups.values():
+        if len(keys) < 2:
+            continue
+        words = {key: set(key.split()) for key in keys}
+        keepers: list[str] = []
+        counts = {key: int(by_key[key].get("count") or 0) for key in keys}
+        for key in sorted(keys, key=lambda item: (len(words[item]), -counts[item])):
+            if any(words[key] <= words[other] or words[other] <= words[key] for other in keepers):
+                doomed.append(key)
+            else:
+                keepers.append(key)
+    return doomed
 
 
 def phrase_key(text: str) -> str:
@@ -211,6 +244,18 @@ class LearnedRules:
         rule["status"] = "active"
         self.dirty = True
         return True
+
+    def forget_keys(self, keys: Iterable[str]) -> int:
+        """Удалить правила по нормализованным ключам."""
+        removed = 0
+        for key in keys:
+            if self._rules.pop(key, None) is not None:
+                removed += 1
+        return removed
+
+    def drop_duplicates(self) -> int:
+        """Убрать правила-близнецы: тот же вызов, та же фраза другими словами."""
+        return self.forget_keys(duplicate_keys(self._rules.values()))
 
     def forget(self, phrase: str) -> bool:
         key = phrase_key(phrase)

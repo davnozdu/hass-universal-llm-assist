@@ -177,10 +177,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 def _schedule_learned_review(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Проверка выученного по расписанию: раз в сутки, раз в неделю или никогда."""
+    """Проверка выученного по расписанию: сутки, неделя, месяц или никогда."""
     settings = merged_settings(entry.data, entry.options)
     choice = settings.get(CONF_LEARNED_REVIEW, "weekly")
-    hours = {"daily": 24, "weekly": 168}.get(str(choice))
+    hours = {"daily": 24, "weekly": 168, "monthly": 720}.get(str(choice))
     state = hass.data.setdefault(DOMAIN, {})
     if not hours or state.get("learned_review_scheduled"):
         return
