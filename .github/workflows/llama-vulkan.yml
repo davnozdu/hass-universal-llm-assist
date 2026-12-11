@@ -36,14 +36,21 @@ jobs:
             for pkg in vulkan-loader-dev vulkan-headers shaderc spirv-headers spirv-tools glslang; do
               apk add --no-cache "$pkg" || echo "пакет $pkg недоступен"
             done
-            ls /usr/share/cmake/Modules 2>/dev/null | grep -i spirv || true
-            ls /usr/lib/cmake 2>/dev/null | head -20 || true
+            # Заголовки Vulkan в Alpine старые: ggml-vulkan ждёт VK_EXT_layer_settings
+            # (LayerSettingEXT из Vulkan 1.3.275+), поэтому берём свежие из Khronos.
+            git clone --depth 1 https://github.com/KhronosGroup/Vulkan-Headers /vk-headers
+            git clone --depth 1 https://github.com/KhronosGroup/Vulkan-Hpp /vk-hpp
+            mkdir -p /vk/include/vulkan
+            cp -r /vk-headers/include/vulkan/. /vk/include/vulkan/
+            cp -r /vk-hpp/include/vulkan/. /vk/include/vulkan/
+            grep -c LayerSettingEXT /vk/include/vulkan/vulkan_core.h || true
             git clone --depth 1 --branch "$LLAMA_REF" https://github.com/ggml-org/llama.cpp src
             cmake -S src -B src/build \
               -DCMAKE_BUILD_TYPE=Release \
               -DBUILD_SHARED_LIBS=OFF \
               -DGGML_BACKEND_DL=OFF \
               -DGGML_VULKAN=ON \
+              -DVulkan_INCLUDE_DIR=/vk/include \
               -DLLAMA_CURL=OFF \
               -DGGML_NATIVE=OFF \
               -DGGML_OPENMP=OFF \
