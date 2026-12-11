@@ -2,6 +2,7 @@
 
 import logging
 import time
+from dataclasses import replace
 from typing import Literal
 
 from homeassistant.components import conversation
@@ -195,6 +196,9 @@ class UniversalLLMConversation(
                     conversation_id=user_input.conversation_id,
                     continue_conversation=False,
                 )
+            retry = handler.take_retry_phrase()
+            if retry:
+                user_input = replace(user_input, text=retry)
             LOGGER.debug("local model is unsure, escalating to %s", escalation.get(CONF_PROVIDER))
             before = handler.controllable_states()
             result = await self._async_cloud(user_input, chat_log, escalation)
@@ -204,6 +208,30 @@ class UniversalLLMConversation(
         # и HTTP-API разговора падал с 500 вместо ответа.
         return await self._async_cloud(user_input, chat_log, settings)
 
+
+    def _async_cloud_failure(
+        self,
+        user_input: conversation.ConversationInput,
+        err: Exception,
+    ) -> conversation.ConversationResult:
+        """Провайдер отказал: говорим причину человеческим языком, без трассировки в ответе."""
+        LOGGER.warning("облачная модель отказала: %s", err)
+        text = str(err)
+        if "429" in text:
+            speech = "Облачная модель упёрлась в лимит запросов. Локально я это не разобрал."
+        elif "401" in text or "403" in text:
+            speech = "Облачную модель не пускают: проверь ключ доступа."
+        elif "404" in text:
+            speech = "Облачная модель не найдена: проверь название модели."
+        else:
+            speech = "Облачная модель не ответила. Повтори ещё раз."
+        response = intent_helper.IntentResponse(language=user_input.language)
+        response.async_set_speech(speech)
+        return conversation.ConversationResult(
+            response=response,
+            conversation_id=user_input.conversation_id,
+            continue_conversation=False,
+        )
 
     async def _async_cloud(
         self,
@@ -223,21 +251,24 @@ class UniversalLLMConversation(
             return err.as_conversation_result()
 
         for _ in range(MAX_TOOL_ITERATIONS):
-            message = await request_completion(
-                self.hass,
-                settings[CONF_PROVIDER],
-                settings[CONF_BASE_URL],
-                settings[CONF_API_KEY],
-                settings[CONF_MODEL],
-                completion_messages(chat_log),
-                completion_tools(chat_log),
-                thinking=settings.get(CONF_THINK, False),
-                temperature=settings.get(
-                    CONF_TEMPERATURE,
-                    1.0 if settings[CONF_PROVIDER] == "gemini" else 0.7,
-                ),
-                max_tokens=settings.get(CONF_MAX_TOKENS, DEFAULT_MAX_TOKENS),
-            )
+            try:
+                message = await request_completion(
+                    self.hass,
+                    settings[CONF_PROVIDER],
+                    settings[CONF_BASE_URL],
+                    settings[CONF_API_KEY],
+                    settings[CONF_MODEL],
+                    completion_messages(chat_log),
+                    completion_tools(chat_log),
+                    thinking=settings.get(CONF_THINK, False),
+                    temperature=settings.get(
+                        CONF_TEMPERATURE,
+                        1.0 if settings[CONF_PROVIDER] == "gemini" else 0.7,
+                    ),
+                    max_tokens=settings.get(CONF_MAX_TOKENS, DEFAULT_MAX_TOKENS),
+                )
+            except HomeAssistantError as err:
+                return self._async_cloud_failure(user_input, err)
             content = assistant_content(self.entity_id, message)
             async for _ in chat_log.async_add_assistant_content(content):
                 pass

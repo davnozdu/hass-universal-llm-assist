@@ -27,10 +27,18 @@ from homeassistant.helpers.event import async_call_later
 
 from .budget import Deadline
 from .fast_path import choose as fast_choose
-from .confirm import is_affirmation, is_negation, rollback_calls, snapshot_states
+from .confirm import (
+    is_affirmation,
+    is_affirmation_start,
+    is_negation,
+    is_negation_start,
+    rollback_calls,
+    snapshot_states,
+)
 from .fast_path import (
     drop_mass,
     drop_switch_on_question,
+    steer_light,
     has_action_verb,
     has_signal,
     match as fast_match,
@@ -134,6 +142,7 @@ class LocalIntentHandler:
         self._last_entity: dict[str, tuple[str, float]] = {}
         self._pending: dict[str, tuple[float, list[str], list[tuple[str, dict[str, Any]]]]] = {}
         # Ждём «верно?»: фраза, что сделали и как это откатить.
+        self._retry_phrase: str | None = None
         self._confirm: dict[
             str, tuple[float, str, list[tuple[str, dict[str, Any]]], list[dict[str, Any]]]
         ] = {}
@@ -192,6 +201,11 @@ class LocalIntentHandler:
     ) -> None:
         self._prune()
         self._pending[conversation_id] = (self._now(), list(ids), list(actions))
+
+    def take_retry_phrase(self) -> str | None:
+        """Фраза, которую надо повторить дальше по цепочке (после «нет»)."""
+        phrase, self._retry_phrase = self._retry_phrase, None
+        return phrase
 
     def _take_confirm(
         self, conversation_id: str | None
@@ -267,7 +281,7 @@ class LocalIntentHandler:
         if answer is not None:
             return answer
 
-        phrase = user_input.text
+        phrase = self.take_retry_phrase() or user_input.text
         fast = fast_match(phrase, entities) if self._settings.fast else None
         LOGGER.debug(
             "шаблон: «%s» -> %s",
@@ -320,7 +334,7 @@ class LocalIntentHandler:
         if remembered is None:
             return None
         phrase, actions, snapshot = remembered
-        if is_negation(user_input.text):
+        if is_negation(user_input.text) or is_negation_start(user_input.text):
             LOGGER.warning("откат: «%s» сделано неверно", phrase)
             if self._learned is not None:
                 self._learned.unconfirm(phrase)
@@ -329,9 +343,13 @@ class LocalIntentHandler:
             await self._async_rollback(snapshot)
             resolved = await self._async_model_actions(phrase, entities)
             if not resolved:
+                # Локально не вышло — пусть облако попробует ту же исходную фразу,
+                # а не слово «нет». Так отказ действительно идёт дальше по цепочке.
+                self._retry_phrase = phrase
+                LOGGER.debug("откат сделан, локально не разобрал: %s", phrase)
                 return None
             return await self._async_run_actions(user_input, resolved, entities, phrase, short=True)
-        if is_affirmation(user_input.text):
+        if is_affirmation(user_input.text) or is_affirmation_start(user_input.text):
             LOGGER.debug("ответ на «верно?»: %s", user_input.text)
             return self._result(user_input, "Хорошо, записал.")
         # Всё прочее — новая просьба, а не ответ на вопрос. Команда уже записана
@@ -484,6 +502,7 @@ class LocalIntentHandler:
         LOGGER.debug("модель предложила: %s", [(a.name, a.arguments) for a in actions])
         # Вопрос «какая температура на кухне» модель закрывала включением трёх ламп.
         actions = drop_switch_on_question(actions, phrase)
+        actions = steer_light(phrase, actions, entities)
         LOGGER.debug(
             "после фильтра вопроса: kinds=%s verbs=%s -> %s",
             sensor_kinds(phrase),

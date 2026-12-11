@@ -43,6 +43,24 @@ def is_affirmation(text: str) -> bool:
     return all(word in AFFIRM_WORDS or word in FILLERS for word in words[1:])
 
 
+def is_affirmation_start(text: str) -> bool:
+    """«Да. Вот сейчас задумался» — человек подтвердил и продолжил говорить."""
+    words = [word for word in _words(text) if word not in FILLERS]
+    return bool(words) and words[0] in AFFIRM_WORDS
+
+
+REFUSAL_WORDS = frozenset({"нет", "неверно", "неправильно", "отмена", "отмени", "стоп"})
+
+
+def is_negation_start(text: str) -> bool:
+    """«Нет, не надо» — отказ с продолжением фразы.
+
+    Только явный отказ: «не», «так», «это» в начале — ещё не «нет».
+    """
+    words = [word for word in _words(text) if word not in FILLERS]
+    return bool(words) and words[0] in REFUSAL_WORDS
+
+
 def is_negation(text: str) -> bool:
     """«Нет», «нет, неправильно», «не то» — команда выполнилась неверно."""
     words = [word for word in _words(text) if word not in FILLERS]

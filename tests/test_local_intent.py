@@ -30,6 +30,7 @@ def _load(name: str, filename: str):
 
 intent = _load("intents", "intents.py")
 fast_path = _load("fast_path", "fast_path.py")
+confirm = _load("confirm", "confirm.py")
 
 ENTITIES = [
     intent.Entity("light.zal", "свет в зале", "зал", "light"),
@@ -182,6 +183,13 @@ class ChannelScriptTest(unittest.TestCase):
         self.assertTrue(actions[0].arguments["entity_id"].startswith("light."))
 
 
+ROOMS_LIGHTS = [
+    intent.Entity("light.svet_zal", "Свет в зале", "зал", "light"),
+    intent.Entity("light.svet_zal_nightlight", "Свет в зале Ночник", "зал", "light"),
+    intent.Entity("light.svet_zal_ambilight", "Свет в зале Ambilight", "зал", "light"),
+]
+
+
 ROOMS = [
     intent.Entity("light.svet_tualet_nightlight", "Свет туалет Ночник", "туалет", "light"),
     intent.Entity("light.svet_vanna", "Свет ванна", "ванная", "light"),
@@ -225,6 +233,32 @@ class TwoRoomsTest(unittest.TestCase):
         actions = fast_path.match("выключи свет в туалете", ROOMS)
         self.assertEqual(actions[0].arguments["entity_id"], "light.svet_tualet_nightlight")
         self.assertEqual(actions[0].arguments["service"], "turn_off")
+
+
+class SteerLightTest(unittest.TestCase):
+    """Модель берёт ночник, когда просили лампу — поправляем на лампу."""
+
+    def test_nightlight_becomes_lamp(self):
+        actions = [intent.Action("set_device_state", {"entity_id": "light.svet_zal_nightlight", "service": "turn_on"})]
+        fixed = fast_path.steer_light("включи лампу в зале", actions, ROOMS_LIGHTS)
+        self.assertEqual(fixed[0].arguments["entity_id"], "light.svet_zal")
+
+    def test_nightlight_stays_when_asked_nightlight(self):
+        actions = [intent.Action("set_device_state", {"entity_id": "light.svet_zal_nightlight", "service": "turn_on"})]
+        fixed = fast_path.steer_light("включи ночник в зале", actions, ROOMS_LIGHTS)
+        self.assertEqual(fixed[0].arguments["entity_id"], "light.svet_zal_nightlight")
+
+
+class ConfirmStartTest(unittest.TestCase):
+    """«Да. И дальше человек говорит своё» — это всё ещё «да»."""
+
+    def test_affirmation_with_tail(self):
+        self.assertTrue(confirm.is_affirmation_start("Да. Вот сейчас задумался"))
+        self.assertFalse(confirm.is_affirmation("Да. Вот сейчас задумался"))
+
+    def test_negation_with_tail(self):
+        self.assertTrue(confirm.is_negation_start("Нет, не надо"))
+        self.assertFalse(confirm.is_negation_start("Да, всё верно"))
 
 
 class SensorPickTest(unittest.TestCase):
@@ -451,17 +485,21 @@ class HouseNameTest(unittest.TestCase):
         actions = fast_path.match(phrase, self.HOUSE)
         return None if actions is None else [(a.name, a.arguments) for a in actions]
 
-    def test_exact_name_beats_room_from_registry(self):
-        self.assertEqual(
-            self.calls("включи свет в зале"),
-            [("set_device_state", {"entity_id": "light.yeelight_ceiling20", "service": "turn_on"})],
-        )
+    def test_whole_room_light_covers_every_lamp(self):
+        # «Свет в зале» — это все светильники комнаты: включённый ночник иначе
+        # не выключался бы фразой «выключи свет в зале».
+        calls = self.calls("выключи свет в зале")
+        self.assertEqual(calls[0][0], "set_device_state")
+        ids = calls[0][1]["entity_ids"]
+        self.assertEqual(calls[0][1]["service"], "turn_off")
+        self.assertIn("light.yeelight_ceiling20", ids)
+        self.assertIn("light.svet_zal_nightlight", ids)
+        # «Зал» и «Увлажнитель Зал» светом не считаются.
+        self.assertNotIn("light.zal", ids)
+        self.assertNotIn("light.zal_2", ids)
 
     def test_lamp_is_the_same_request_as_light(self):
-        self.assertEqual(
-            self.calls("включи лампу в зале"),
-            [("set_device_state", {"entity_id": "light.yeelight_ceiling20", "service": "turn_on"})],
-        )
+        self.assertEqual(self.calls("включи лампу в зале"), self.calls("включи свет в зале"))
 
     def test_humidifier_is_not_light(self):
         self.assertEqual(

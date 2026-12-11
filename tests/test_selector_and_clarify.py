@@ -112,12 +112,15 @@ class ClarifyTest(unittest.TestCase):
         intent.Entity("light.svet_vanna_nightlight", "Свет ванна Ночник", "Ванная", "light"),
     ]
 
-    def test_tie_becomes_a_question(self):
+    def test_two_identical_lamps_switch_together(self):
+        # «Включи свет в туалете» при двух одинаковых лампах — это обе лампы,
+        # иначе одна из них оставалась бы включённой на «выключи свет в туалете».
         actions = fast_path.match("включи свет в туалете", self.HOUSE)
         self.assertIsNotNone(actions)
-        self.assertEqual(actions[0].name, "clarify")
+        self.assertEqual(actions[0].name, "set_device_state")
         self.assertEqual(actions[0].arguments["service"], "turn_on")
-        self.assertEqual(len(actions[0].arguments["candidates"]), 2)
+        self.assertEqual(sorted(actions[0].arguments["entity_ids"]),
+                         ["light.tualet_1", "light.tualet_2"])
 
     def test_single_candidate_is_not_a_question(self):
         actions = fast_path.match("включи ночник в ванной", self.HOUSE)

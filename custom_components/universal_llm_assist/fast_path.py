@@ -8,12 +8,15 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Sequence
 from typing import Any
 
 from .intents import Action, Entity
 from .selector import selector as statistical_selector
+
+LOGGER = logging.getLogger(__name__)
 
 # Латиница из entity_id -> русские слова, которые люди реально произносят.
 TRANSLIT = {
@@ -515,6 +518,90 @@ def implied_places(text: str, entities: Sequence[Entity], places: Sequence[str])
     return found
 
 
+def names_extra_light(entity: Entity) -> bool:
+    """Ночник, ambilight, лента — это свет, но не «лампа»."""
+    haystack = f"{entity.entity_id} {entity.name}".lower()
+    return any(word in haystack for word in ("nightlight", "ambilight", "лент", "led_ring", "гирлянд"))
+
+
+def names_a_lamp(entity: Entity) -> bool:
+    """Имя прибора должно говорить, что это светильник.
+
+    В доме есть сущности с именем комнаты («Зал») и техника с доменом light
+    («Увлажнитель Зал»): «выключи свет в зале» их не трогает.
+    """
+    name = (entity.name or "").lower()
+    if any(word in name for word in ("свет", "ламп", "люстр", "лент", "ночник", "подсвет", "светильник", "гирлянд")):
+        return True
+    return any(
+        word in entity.entity_id for word in ("nightlight", "ceiling", "ambilight", "strip", "magichome", "spot")
+    )
+
+
+def all_lights_in_place(
+    phrase: str, entities: Sequence[Entity], place: str
+) -> list[str]:
+    """«Выключи свет в зале» — это все светильники комнаты, а не один самый похожий.
+
+    Раньше выбирался один прибор, и включённый ночник оставался гореть: на «выключи
+    свет» он не реагировал. Технику (увлажнитель, вентилятор) не трогаем.
+    """
+    if not wants_light(phrase):
+        return []
+    words = set(normalize(phrase).split())
+    specific = {"ночник", "ночники", "лента", "ленту", "ленты", "подсветка", "подсветку", "амбилайт"}
+    if words & specific:
+        return []
+    targets = [
+        entity.entity_id
+        for entity in entities
+        if entity.domain == "light"
+        and names_place(entity, place)
+        and not names_appliance(entity)
+        and "led_ring" not in entity.entity_id
+        and names_a_lamp(entity)
+    ]
+    return targets
+
+
+def steer_light(phrase: str, actions: list[Action], entities: Sequence[Entity]) -> list[Action]:
+    """«Включи лампу в зале» не должно включать ночник: в комнате есть обычная лампа.
+
+    Правило для ответов модели: если фраза просит свет, а выбрано ночное светило
+    и в той же комнате есть ровно одна обычная лампа — берём лампу.
+    """
+    text = normalize(phrase)
+    if not wants_light(text):
+        return actions
+    by_id = {entity.entity_id: entity for entity in entities}
+    words = [word for word in text.split() if len(word) >= 4]
+    fixed: list[Action] = []
+    for action in actions:
+        target = action.arguments.get("entity_id")
+        entity = by_id.get(target) if isinstance(target, str) else None
+        if (
+            action.name == "set_device_state"
+            and entity is not None
+            and entity.domain == "light"
+            and "nightlight" in entity.entity_id
+        ):
+            room = [word for word in words if names_place(entity, word)]
+            twins = [
+                other
+                for other in entities
+                if other.domain == "light"
+                and not names_extra_light(other)
+                and not names_appliance(other)
+                and room
+                and all(names_place(other, word) for word in room)
+            ]
+            if len(twins) == 1:
+                LOGGER.debug("модель выбрала ночник, беру лампу: %s", twins[0].entity_id)
+                action = Action(action.name, {**action.arguments, "entity_id": twins[0].entity_id})
+        fixed.append(action)
+    return fixed
+
+
 def tie_candidates(
     phrase: str, entities: Sequence[Entity], domain: str | None = None
 ) -> tuple[Entity | None, list[Entity]]:
@@ -811,6 +898,17 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
     places = place_words(text)
     if len(places) == 1:
         places = places + implied_places(text, entities, places)
+    if len(places) == 1:
+        whole_room = all_lights_in_place(text, entities, places[0])
+        if len(whole_room) >= 2:
+            service = (
+                "turn_off"
+                if any(word in text for word in OFF_WORDS)
+                else "toggle"
+                if any(word in text for word in TOGGLE_WORDS)
+                else "turn_on"
+            )
+            return [Action("set_device_state", {"entity_ids": whole_room, "service": service})]
 
     # Две комнаты в одной фразе: «включи свет в туалете и в ванной».
     # Каждая комната разбирается отдельно и тем же набором правил; если хоть одна
