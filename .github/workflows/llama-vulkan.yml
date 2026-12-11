@@ -42,7 +42,12 @@ jobs:
             git clone --depth 1 https://github.com/KhronosGroup/Vulkan-Hpp /vk-hpp
             mkdir -p /vk/include/vulkan
             cp -r /vk-headers/include/vulkan/. /vk/include/vulkan/
-            cp -r /vk-hpp/include/vulkan/. /vk/include/vulkan/
+            # в Vulkan-Hpp раскладка менялась: заголовки то в include/vulkan, то в vulkan/
+            if [ -d /vk-hpp/include/vulkan ]; then
+              cp -r /vk-hpp/include/vulkan/. /vk/include/vulkan/
+            else
+              cp -r /vk-hpp/vulkan/. /vk/include/vulkan/
+            fi
             grep -c LayerSettingEXT /vk/include/vulkan/vulkan_core.h || true
             git clone --depth 1 --branch "$LLAMA_REF" https://github.com/ggml-org/llama.cpp src
             cmake -S src -B src/build \
