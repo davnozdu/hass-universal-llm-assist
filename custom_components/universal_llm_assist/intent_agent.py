@@ -25,7 +25,8 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_call_later
 
 from .fast_path import match as fast_match
-from .intent import (
+from .intents import (
+    SENSOR_KINDS,
     COVER_SERVICES,
     DOMAINS,
     MEDIA_SERVICES,
@@ -386,15 +387,37 @@ class LocalIntentHandler:
         return "Включил сцену."
 
 
+DOMAIN_PRIORITY = {
+    "light": 0,
+    "switch": 1,
+    "media_player": 2,
+    "climate": 3,
+    "cover": 4,
+    "scene": 5,
+    "script": 6,
+    "sensor": 7,
+}
+# Промпт с сотнями сущностей не влезает в контекст модели: держим потолок.
+MAX_ENTITIES = 90
+
+
 def entities_of(hass: HomeAssistant) -> list[Entity]:
-    """Everything the model may see: controllable devices, scripts, scenes, sensors."""
+    """Everything the model may see: controllable devices, scripts, scenes, sensors.
+
+    Sensors are narrowed to temperature, humidity and CO2: the house has hundreds of
+    diagnostic sensors, and a prompt with all of them overflows the model context.
+    """
     areas = ar.async_get(hass)
     registry = er.async_get(hass)
     result: list[Entity] = []
     for state in hass.states.async_all(DOMAINS):
         if state.domain not in DOMAINS:
             continue
+        if state.domain == "sensor" and state.attributes.get("device_class") not in SENSOR_KINDS:
+            continue
         entry = registry.async_get(state.entity_id)
+        if entry is not None and entry.disabled_by is not None:
+            continue
         area_id = entry.area_id if entry else None
         area_name = areas.async_get_area(area_id).name if area_id else None
         result.append(
@@ -405,4 +428,5 @@ def entities_of(hass: HomeAssistant) -> list[Entity]:
                 domain=state.domain,
             )
         )
-    return sorted(result, key=lambda item: (item.domain, item.entity_id))
+    result.sort(key=lambda item: (DOMAIN_PRIORITY.get(item.domain, 9), item.area or "", item.entity_id))
+    return result[:MAX_ENTITIES]

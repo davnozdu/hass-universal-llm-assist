@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-from .intent import Action, Entity
+from .intents import Action, Entity
 
 # Латиница из entity_id -> русские слова, которые люди реально произносят.
 TRANSLIT = {
@@ -265,10 +265,12 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
     if any(word in text for word in STATUS_WORDS) or any(
         word in text for word in ("какая температура", "какая влажность", "сколько градусов")
     ):
-        for entity in entities:
-            if entity.domain == "sensor" and score(entity, text):
-                return [Action("get_device_status", {"entity_id": entity.entity_id})]
-        target = pick(text, entities)
+        wants_light = any(word in text for word in ("свет", "лампа", "лампы", "лампоч", "люстра", "освещение"))
+        if not wants_light:
+            for entity in entities:
+                if entity.domain == "sensor" and score(entity, text):
+                    return [Action("get_device_status", {"entity_id": entity.entity_id})]
+        target = (pick(text, entities, "light") if wants_light else None) or pick(text, entities)
         if target is not None:
             return [Action("get_device_status", {"entity_id": target.entity_id})]
         # «где горит свет», «какие лампы включены» — спрашивают про весь дом

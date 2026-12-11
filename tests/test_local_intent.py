@@ -28,8 +28,8 @@ def _load(name: str, filename: str):
     return module
 
 
-intent = _load("universal_llm_intent", "intent.py")
-fast_path = _load("universal_llm_fast_path", "fast_path.py")
+intent = _load("intents", "intents.py")
+fast_path = _load("fast_path", "fast_path.py")
 
 ENTITIES = [
     intent.Entity("light.zal", "свет в зале", "зал", "light"),
