@@ -198,6 +198,20 @@
         "data": {
           "local_gpu_layers": "GPU layers"
         }
+      },
+      "local_confirm": {
+        "title": "Command confirmation",
+        "description": "After each command the assistant asks “Right?”. If you say “no”, the action is rolled back and the phrase goes down the chain — model, then cloud. Silence counts as confirmation; three confirmations put the phrase into the cache.",
+        "data": {
+          "local_confirm_explicit": "Ask “right?”"
+        }
+      },
+      "local_confirm_window": {
+        "title": "How long to wait",
+        "description": "Window in which “no” is treated as the answer to “right?”.",
+        "data": {
+          "local_confirm_window": "Wait, s"
+        }
       }
     },
     "error": {

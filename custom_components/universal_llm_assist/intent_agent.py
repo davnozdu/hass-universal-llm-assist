@@ -27,7 +27,8 @@ from homeassistant.helpers.event import async_call_later
 
 from .budget import Deadline
 from .fast_path import choose as fast_choose
-from .fast_path import drop_mass, match as fast_match
+from .confirm import is_affirmation, is_negation, rollback_calls, snapshot_states
+from .fast_path import drop_mass, has_signal, match as fast_match
 from .intents import (
     COVER_SERVICES,
     DOMAINS,
@@ -63,6 +64,8 @@ class IntentSettings:
     timeout: int = 10
     fast: bool = True
     budget: float = 3.0
+    confirm: bool = False
+    confirm_window: float = 6.0
 
 
 class LocalModelClient:
@@ -119,10 +122,15 @@ class LocalIntentHandler:
         # ограничены временем: разговор может длиться сутки, а состояние — нет.
         self._last_entity: dict[str, tuple[str, float]] = {}
         self._pending: dict[str, tuple[float, list[str], list[tuple[str, dict[str, Any]]]]] = {}
+        # Ждём «верно?»: фраза, что сделали и как это откатить.
+        self._confirm: dict[
+            str, tuple[float, str, list[tuple[str, dict[str, Any]]], list[dict[str, Any]]]
+        ] = {}
 
     # --- ограниченная память -------------------------------------------
 
     LAST_TTL = 3600.0
+    CONFIRM_LIMIT = 32
     PENDING_TTL = 90.0
     PENDING_LIMIT = 32
     LAST_LIMIT = 256
@@ -142,6 +150,7 @@ class LocalIntentHandler:
         for store, ttl, limit, at in (
             (self._last_entity, self.LAST_TTL, self.LAST_LIMIT, 1),
             (self._pending, self.PENDING_TTL, self.PENDING_LIMIT, 0),
+            (self._confirm, self._settings.confirm_window, self.CONFIRM_LIMIT, 0),
         ):
             for key in [key for key, value in store.items() if now - value[at] > ttl]:
                 store.pop(key, None)
@@ -170,6 +179,37 @@ class LocalIntentHandler:
     ) -> None:
         self._prune()
         self._pending[conversation_id] = (self._now(), list(ids), list(actions))
+
+    def _take_confirm(
+        self, conversation_id: str | None
+    ) -> tuple[str, list[tuple[str, dict[str, Any]]], list[dict[str, Any]]] | None:
+        """Незакрытый вопрос «верно?» в пределах окна."""
+        self._prune()
+        item = self._confirm.pop(conversation_id, None)
+        if item is None and len(self._confirm) == 1:
+            item = self._confirm.pop(next(iter(self._confirm)))
+        if item is None:
+            return None
+        _, phrase, actions, snapshot = item
+        return phrase, actions, snapshot
+
+    def _remember_confirm(
+        self,
+        conversation_id: str,
+        phrase: str,
+        actions: list[tuple[str, dict[str, Any]]],
+        snapshot: list[dict[str, Any]],
+    ) -> None:
+        self._prune()
+        self._confirm[conversation_id] = (self._now(), phrase, list(actions), list(snapshot))
+
+    async def _async_rollback(self, snapshot: Sequence[dict[str, Any]]) -> None:
+        """Вернуть приборы в то состояние, в котором они были до команды."""
+        for domain, service, data in rollback_calls(snapshot):
+            try:
+                await self.hass.services.async_call(domain, service, data, blocking=False)
+            except Exception as err:  # noqa: BLE001 — откат не должен ломать ответ
+                LOGGER.warning("откат %s.%s не удался: %s", domain, service, err)
 
     def _remember_last(self, conversation_id: str, entity_id: str) -> None:
         self._last_entity[conversation_id] = (entity_id, self._now())
@@ -210,7 +250,12 @@ class LocalIntentHandler:
                 LOGGER.debug("уточнение разрешено: %s", user_input.text)
                 return answer
 
-        fast = fast_match(user_input.text, entities) if self._settings.fast else None
+        answer = await self._async_confirm_step(user_input, entities)
+        if answer is not None:
+            return answer
+
+        phrase = user_input.text
+        fast = fast_match(phrase, entities) if self._settings.fast else None
         if fast and fast[0].name == "clarify":
             arguments = fast[0].arguments
             ids = [str(item) for item in arguments.get("candidates") or []]
@@ -218,32 +263,179 @@ class LocalIntentHandler:
             names = [by_id[item].name for item in ids if item in by_id]
             if len(names) >= 2:
                 service = str(arguments.get("service") or "")
-                template = [(str(arguments.get("action") or "set_device_state"), {"service": service} if service else {})]
+                template = [
+                    (str(arguments.get("action") or "set_device_state"), {"service": service} if service else {})
+                ]
                 self._remember_pending(user_input.conversation_id, ids, template)
                 variants = " или ".join(names[:3])
                 return self._result(user_input, f"Уточните: {variants}?")
+
         if fast:
-            LOGGER.debug("fast path: %s", user_input.text)
-            text, _acted = await self._async_execute(user_input.conversation_id, fast, entities)
-            return self._result(user_input, text)
+            LOGGER.debug("fast path: %s", phrase)
+            return await self._async_run(user_input, fast, entities, phrase)
 
         if self._learned is not None:
-            known = self._learned.lookup(user_input.text, [item.entity_id for item in entities])
+            known = self._learned.lookup(phrase, [item.entity_id for item in entities])
             if known:
-                LOGGER.debug("learned rule: %s", user_input.text)
+                LOGGER.debug("learned rule: %s", phrase)
                 actions = [Action(name, dict(arguments)) for name, arguments in known]
-                text, acted = await self._async_execute(user_input.conversation_id, actions, entities)
-                if acted:
-                    return self._result(user_input, text)
+                result = await self._async_run(user_input, actions, entities, phrase, learn=False)
+                if result is not None:
+                    return result
 
+        actions = await self._async_model_actions(phrase, entities)
+        if not actions:
+            return None
+        return await self._async_run(user_input, actions, entities, phrase, short=True)
+
+    async def _async_confirm_step(
+        self, user_input: conversation.ConversationInput, entities: list[Entity]
+    ) -> conversation.ConversationResult | None:
+        """Ответ на вопрос «верно?» из прошлой реплики.
+
+        «Нет» — откатываем сделанное и идём дальше по цепочке (модель, затем облако).
+        Всё остальное — подтверждение: после трёх одинаковых фраза уходит в кэш.
+        """
+        if not self._settings.confirm:
+            return None
+        remembered = self._take_confirm(user_input.conversation_id)
+        if remembered is None:
+            return None
+        phrase, actions, snapshot = remembered
+        if is_negation(user_input.text):
+            LOGGER.warning("откат: «%s» сделано неверно", phrase)
+            await self._async_rollback(snapshot)
+            resolved = await self._async_model_actions(phrase, entities)
+            if not resolved:
+                return None
+            return await self._async_run(user_input, resolved, entities, phrase, short=True)
+        if self._learned is not None:
+            status = self._learned.confirm(
+                phrase, list(actions), [item.entity_id for item in entities]
+            )
+            if status == "active":
+                LOGGER.warning("Подтверждено трижды, команда в кэше: «%s»", phrase)
+                if self._on_learned is not None:
+                    await self._on_learned()
+            elif status in ("pending", "watching"):
+                if self._on_learned is not None:
+                    await self._on_learned()
+        if is_affirmation(user_input.text):
+            # Голое «да» — это ответ на вопрос, а не новая команда: дальше не идём.
+            return self._result(user_input, "Запомнил.")
+        return None
+
+    async def _async_run(
+        self,
+        user_input: conversation.ConversationInput,
+        actions: Sequence[Action],
+        entities: list[Entity],
+        phrase: str,
+        short: bool = False,
+        learn: bool = True,
+    ) -> conversation.ConversationResult | None:
+        """Выполнить вызовы и, если включён режим подтверждения, спросить «верно?»."""
+        snapshot = snapshot_states(self.hass, actions) if self._settings.confirm else []
+        pairs = [(item.name, dict(item.arguments)) for item in actions]
+        text, acted = await self._async_execute(
+            user_input.conversation_id, actions, entities, short=short
+        )
+        if not acted:
+            return None
+        if learn and self._learned is not None:
+            if self._settings.confirm:
+                # Выполнение — ещё не повод учить: сначала спросим «верно?».
+                self._remember_confirm(user_input.conversation_id or "", phrase, pairs, snapshot)
+            else:
+                status = self._learned.record(
+                    phrase, pairs, [item.entity_id for item in entities]
+                )
+                if status == "active":
+                    LOGGER.warning("Выучил команду: «%s»", phrase)
+                elif status == "pending":
+                    LOGGER.warning(
+                        "Команда «%s» повторяется — подтверди её сервисом universal_llm_assist.learned",
+                        phrase,
+                    )
+                if status and self._on_learned is not None:
+                    await self._on_learned()
+        if self._settings.confirm:
+            text = f"{text} Верно?"
+        return self._result(user_input, text)
+
+    CONTROLLABLE_DOMAINS = ("light", "switch", "fan", "media_player", "climate", "input_boolean")
+
+    def controllable_states(self) -> dict[str, dict[str, Any]]:
+        """Снимок состояния приборов до облачной попытки: по нему видно, что она сделала."""
+        result: dict[str, dict[str, Any]] = {}
+        for state in self.hass.states.async_all():
+            domain = state.entity_id.split(".", 1)[0]
+            if domain not in self.CONTROLLABLE_DOMAINS:
+                continue
+            result[state.entity_id] = {
+                "entity_id": state.entity_id,
+                "state": state.state,
+                "brightness": state.attributes.get("brightness"),
+                "volume": state.attributes.get("volume_level"),
+                "temperature": state.attributes.get("temperature"),
+            }
+        return result
+
+    async def async_note_escalation(
+        self,
+        user_input: conversation.ConversationInput,
+        before: dict[str, dict[str, Any]],
+        result: conversation.ConversationResult,
+    ) -> None:
+        """Облако ответило: спросить «верно?» и запомнить, что именно изменилось.
+
+        Действия облака нам не видны, поэтому берём разницу состояний до и после:
+        так подтверждённая фраза попадёт в кэш вместе с настоящими вызовами.
+        """
+        if not self._settings.confirm:
+            return
+        await self.hass.async_block_till_done()
+        changed: list[tuple[str, dict[str, Any]]] = []
+        snapshot: list[dict[str, Any]] = []
+        for entity_id, previous in before.items():
+            state = self.hass.states.get(entity_id)
+            if state is None or state.state == previous["state"]:
+                continue
+            if state.state not in ("on", "off", "playing", "paused", "idle"):
+                continue
+            service = (
+                "turn_on"
+                if state.state in ("on", "playing")
+                else "turn_off"
+            )
+            arguments: dict[str, Any] = {"entity_id": entity_id, "service": service}
+            changed.append(("set_device_state", arguments))
+            snapshot.append(previous)
+        if not changed:
+            return
+        self._remember_confirm(
+            user_input.conversation_id or "", user_input.text, changed, snapshot
+        )
+        speech = getattr(result.response, "speech", None) or {}
+        plain = str(speech.get("plain", {}).get("speech") or "")
+        if plain:
+            result.response.async_set_speech(f"{plain} Верно?")
+        LOGGER.warning("облако изменило %s приборов, жду подтверждения", len(changed))
+
+    async def _async_model_actions(self, phrase: str, entities: list[Entity]) -> list[Action] | None:
+        """Спросить локальную модель. None — она не ответила или это не команда дому."""
         if self._llama is None:
+            return None
+        if not has_signal(phrase, entities):
+            # Вопрос не про дом: локальная модель на таком придумывает вызов прибора.
+            LOGGER.debug("не команда дому, модель не спрашиваем: %s", phrase)
             return None
         deadline = Deadline(self._settings.budget)
         try:
             url = await self._llama.ensure()
             async with asyncio.timeout(deadline.remaining()):
                 message = await self._client.async_chat(
-                    url, system_prompt(entities), user_input.text, timeout=deadline.remaining()
+                    url, system_prompt(entities), phrase, timeout=deadline.remaining()
                 )
         except (LocalModelError, TimeoutError) as err:
             LOGGER.warning(
@@ -254,34 +446,11 @@ class LocalIntentHandler:
             )
             return None
         LOGGER.debug("модель ответила за %.1f с (бюджет %.1f)", deadline.elapsed(), deadline.seconds)
-
         actions = [self._action_from_tool_call(call) for call in (message.get("tool_calls") or [])]
         actions = [action for action in actions if action is not None]
         if not actions:
             actions = parse_calls(str(message.get("content") or ""))
-        actions = drop_mass(actions, user_input.text)
-        if not actions:
-            # The model answered with plain text: this is not a command it can run.
-            return None
-        text, acted = await self._async_execute(
-            user_input.conversation_id, actions, entities, short=True
-        )
-        if acted and self._learned is not None:
-            status = self._learned.record(
-                user_input.text,
-                [(item.name, item.arguments) for item in actions],
-                [item.entity_id for item in entities],
-            )
-            if status == "active":
-                LOGGER.warning("Выучил команду: «%s»", user_input.text)
-            elif status == "pending":
-                LOGGER.warning(
-                    "Команда «%s» повторяется — подтверди её сервисом universal_llm_assist.learned",
-                    user_input.text,
-                )
-            if status and self._on_learned is not None:
-                await self._on_learned()
-        return self._result(user_input, text) if acted else None
+        return drop_mass(actions, phrase) or None
 
     async def async_dry_run(self, phrase: str, entities: list[Entity]) -> list[Action] | None:
         """Тот же разбор фразы, но без выполнения: нужен проверке выученных правил."""

@@ -16,6 +16,8 @@ from .client import assistant_content, completion_messages, completion_tools, re
 from .const import (
     CONF_LOCAL_FALLBACK,
     CONF_LOCAL_FALLBACK_ENTRY,
+    CONF_CONFIRM_WINDOW,
+    CONF_LOCAL_CONFIRM,
     CONF_LOCAL_FAST,
     CONF_LOCAL_MODEL,
     CONF_LOCAL_TIMEOUT,
@@ -30,7 +32,14 @@ from .const import (
     DEFAULT_PROMPT,
     DOMAIN,
 )
-from .const import CONF_LOCAL_BUDGET, LOCAL_BUDGET, LOCAL_MODEL_NAME, LOCAL_PROVIDER, LOCAL_TIMEOUT
+from .const import (
+    CONF_LOCAL_BUDGET,
+    CONFIRM_WINDOW,
+    LOCAL_BUDGET,
+    LOCAL_MODEL_NAME,
+    LOCAL_PROVIDER,
+    LOCAL_TIMEOUT,
+)
 from .budget import clamp_budget
 from .intent_agent import IntentSettings, LocalIntentHandler
 from .settings import merged_settings
@@ -118,6 +127,8 @@ class UniversalLLMConversation(
                 int(settings.get(CONF_LOCAL_TIMEOUT, LOCAL_TIMEOUT)),
                 bool(settings.get(CONF_LOCAL_FAST, True)),
                 clamp_budget(settings.get(CONF_LOCAL_BUDGET, LOCAL_BUDGET)),
+                bool(settings.get(CONF_LOCAL_CONFIRM, False)),
+                float(settings.get(CONF_CONFIRM_WINDOW, CONFIRM_WINDOW)),
             )
             cached = _LOCAL_HANDLERS.get(self.entry.entry_id)
             handler = cached[0] if cached and cached[1] == key else None
@@ -130,6 +141,8 @@ class UniversalLLMConversation(
                         timeout=key[1],
                         fast=key[2],
                         budget=key[3],
+                        confirm=key[4],
+                        confirm_window=key[5],
                     ),
                     learned=await async_get_learned(self.hass),
                     on_learned=lambda: async_save_learned(self.hass),
@@ -150,8 +163,19 @@ class UniversalLLMConversation(
                     continue_conversation=False,
                 )
             LOGGER.debug("local model is unsure, escalating to %s", escalation.get(CONF_PROVIDER))
-            settings = escalation
+            before = handler.controllable_states()
+            result = await self._async_cloud(user_input, chat_log, escalation)
+            await handler.async_note_escalation(user_input, before, result)
+            return result
 
+
+    async def _async_cloud(
+        self,
+        user_input: conversation.ConversationInput,
+        chat_log: conversation.ChatLog,
+        settings: dict,
+    ) -> conversation.ConversationResult:
+        """Обычный путь: облачная модель с инструментами Home Assistant."""
         try:
             await chat_log.async_provide_llm_data(
                 user_input.as_llm_context(DOMAIN),

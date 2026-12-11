@@ -237,6 +237,46 @@ def place_words(phrase: str) -> list[str]:
     return result
 
 
+ACTION_FORMS = frozenset(
+    {str(word).lower() for word in ON_WORDS + OFF_WORDS + STATUS_WORDS + tuple(MEDIA_WORDS)}
+)
+STATUS_PHRASES = ("что с", "как дела", "как делишки", "что происходит", "что там с")
+
+
+def has_signal(text: str, entities: Sequence[Entity]) -> bool:
+    """В фразе вообще есть примета команды?
+
+    Нужен, чтобы не отдавать модели вопросы вроде «сколько будет семь на восемь»:
+    маленькая локальная модель на них охотно выдумывает вызов прибора. Если во фразе
+    нет ни глагола действия, ни имени прибора, ни комнаты, ни слова-вида — это не
+    команда дому, и разбирать её моделью нельзя.
+    """
+    lowered = normalize(text)
+    words = set(lowered.split())
+    if not words:
+        return False
+    # Полные формы, а не корни: корень «погас» ловится в слове «погода».
+    if words & ACTION_FORMS:
+        return True
+    if any(item in lowered for item in STATUS_PHRASES):
+        return True
+    for hint in KIND_HINTS:
+        if word_hit(hint, words):
+            return True
+    for entity in entities:
+        for alias in aliases(entity):
+            # Предлоги и числа из имён («Свет в зале», «Готовка 15 минут») — не примета:
+            # иначе вопрос «какая погода в Риме» считается командой из-за «в».
+            meaningful = [
+                word
+                for word in alias.split()
+                if len(word) >= 3 and not word.isdigit() and word not in PLACE_PREPOSITIONS
+            ]
+            if meaningful and any(word_hit(word, words) for word in meaningful):
+                return True
+    return False
+
+
 def area_hit(entity: Entity, token: str) -> bool:
     """Комната из фразы — по полю area устройства (а не по имени/id)."""
     if not entity.area or token in GENERIC:

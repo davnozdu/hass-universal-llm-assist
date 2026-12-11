@@ -75,6 +75,10 @@ async def _async_learned_service(call) -> dict:
     phrase = call.data.get("phrase", "")
     if action == "list":
         return {"rules": rules.rules()}
+    if action == "search":
+        query = call.data.get("query", "")
+        status = call.data.get("status") or None
+        return {"rules": rules.search(query, status), "query": query}
     if action == "reset":
         from .review import async_reset_learned
 
@@ -215,6 +219,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         state["preview_view_registered"] = True
     await async_get_learned(hass)
     _schedule_learned_review(hass, entry)
+    if not state.get("learned_panel"):
+        from .panel import LearnedPanelView, async_register_panel
+
+        if not state.get("learned_panel_view"):
+            hass.http.register_view(LearnedPanelView(hass))
+            state["learned_panel_view"] = True
+        state["learned_panel"] = await async_register_panel(hass)
     if not state.get("learned_service"):
         hass.services.async_register(
             DOMAIN,
@@ -223,9 +234,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             schema=vol.Schema(
                 {
                     vol.Required("action"): vol.In(
-                        ["list", "approve", "forget", "reset", "review"]
+                        ["list", "search", "approve", "forget", "reset", "review"]
                     ),
                     vol.Optional("phrase", default=""): str,
+                    vol.Optional("query", default=""): str,
+                    vol.Optional("status"): vol.In(["watching", "pending", "active", "broken"]),
                 }
             ),
             supports_response=True,

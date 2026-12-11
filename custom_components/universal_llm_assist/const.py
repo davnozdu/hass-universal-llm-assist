@@ -27,6 +27,10 @@ CONF_LOCAL_BUDGET = "local_intent_budget"
 # второй движок (llama-server-vulkan) и передаётся в llama.cpp как -ngl.
 CONF_LOCAL_GPU = "local_gpu_layers"
 CONF_LOCAL_FAST = "local_intent_fast"
+# Явное подтверждение: после команды ассистент спрашивает «Верно?» и ждёт ответа.
+CONF_LOCAL_CONFIRM = "local_confirm_explicit"
+CONF_CONFIRM_WINDOW = "local_confirm_window"
+CONFIRM_WINDOW = 6.0
 CONF_LEARNED_REVIEW = "learned_review"
 LEARNED_REVIEW_OFF = "off"
 LEARNED_REVIEW_DAILY = "daily"

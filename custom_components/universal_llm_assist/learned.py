@@ -201,6 +201,26 @@ class LearnedRules:
             return rule["status"]
         return None
 
+    def confirm(
+        self,
+        phrase: str,
+        actions: Sequence[Sequence[Any]],
+        known_entities: Iterable[str],
+    ) -> str | None:
+        """Человек сказал «верно»: три подтверждения — и правило работает.
+
+        Отличается от `record` тем, что не требует отдельного сервиса-подтверждения:
+        за правильность поручился сам хозяин дома, а не совпадение с именем прибора.
+        """
+        status = self.record(phrase, actions, known_entities)
+        key = phrase_key(phrase)
+        rule = self._rules.get(key)
+        if rule is not None and rule["count"] >= THRESHOLD and rule["status"] != "active":
+            rule["status"] = "active"
+            self.dirty = True
+            return "active"
+        return status
+
     def clear(self) -> int:
         """Сбросить всё выученное и начать с чистого листа."""
         count = len(self._rules)
@@ -244,6 +264,32 @@ class LearnedRules:
         rule["status"] = "active"
         self.dirty = True
         return True
+
+    def search(self, query: str, status: str | None = None) -> list[dict[str, Any]]:
+        """Найти правила по куску фразы, имени прибора или вызова.
+
+        Нужно, чтобы в панели можно было отыскать команду, которая срабатывает неверно,
+        и удалить именно её.
+        """
+        needle = " ".join(str(query or "").lower().split())
+        items = self.rules(status)
+        if not needle:
+            return items
+        found: list[dict[str, Any]] = []
+        for item in items:
+            haystack = " ".join(
+                [
+                    str(item.get("phrase") or ""),
+                    actions_key(item.get("actions") or []),
+                    " ".join(
+                        str(arguments.get("entity_id") or "")
+                        for _, arguments in (item.get("actions") or [])
+                    ),
+                ]
+            ).lower()
+            if needle in haystack:
+                found.append(item)
+        return found
 
     def forget_keys(self, keys: Iterable[str]) -> int:
         """Удалить правила по нормализованным ключам."""

@@ -28,6 +28,7 @@ from homeassistant.helpers.selector import (
 
 from .client import fetch_models
 from .const import (
+    CONFIRM_WINDOW,
     CONF_LEARNED_REVIEW,
     CONF_LOCAL_BUDGET,
     CONF_LOCAL_GPU,
@@ -39,6 +40,8 @@ from .const import (
     LEARNED_REVIEW_WEEKLY,
     CONF_LOCAL_FALLBACK,
     CONF_LOCAL_FALLBACK_ENTRY,
+    CONF_CONFIRM_WINDOW,
+    CONF_LOCAL_CONFIRM,
     CONF_LOCAL_FAST,
     CONF_LOCAL_MODEL,
     CONF_LOCAL_TIMEOUT,
@@ -342,6 +345,48 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
             description_placeholders={"current": str(current)},
         )
 
+    async def async_step_local_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Спрашивать «верно?» после каждой команды и учить только подтверждённое."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="", data={**self._settings, **user_input}
+            )
+        current = self._settings.get(CONF_LOCAL_CONFIRM, False)
+        return self.async_show_form(
+            step_id="local_confirm",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_LOCAL_CONFIRM, default=current): BooleanSelector(),
+                }
+            ),
+            description_placeholders={"current": "да" if current else "нет"},
+        )
+
+    async def async_step_local_confirm_window(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Сколько секунд ждать «нет» после вопроса «верно?»."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="", data={**self._settings, **user_input}
+            )
+        current = self._settings.get(CONF_CONFIRM_WINDOW, CONFIRM_WINDOW)
+        return self.async_show_form(
+            step_id="local_confirm_window",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_CONFIRM_WINDOW, default=current): NumberSelector(
+                        NumberSelectorConfig(
+                            min=1, max=30, step=1, mode=NumberSelectorMode.BOX, unit_of_measurement="с"
+                        )
+                    )
+                }
+            ),
+            description_placeholders={"current": str(current)},
+        )
+
     async def async_step_local_budget(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -377,6 +422,8 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
                 "fish_voice_preview",
                 "fish_browser_preview",
                 "local_voice",
+                "local_confirm",
+                "local_confirm_window",
                 "local_escalation",
                 "local_budget",
                 "local_gpu",
