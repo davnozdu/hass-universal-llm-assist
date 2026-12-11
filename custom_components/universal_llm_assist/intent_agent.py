@@ -348,7 +348,13 @@ class LocalIntentHandler:
             and not arguments.get("area")
         ):
             return state_speech(states[0])
-        return summarize_states(pick_status_states(states, kind))
+        selected = pick_status_states(states, kind)
+        if kind == "on" and not selected:
+            lights_only = all(item.domain == "light" for item in entities if item.entity_id in targets)
+            return "Сейчас ничего не горит." if lights_only else "Ничего не включено."
+        if kind == "off" and not selected:
+            return "Всё включено."
+        return summarize_states(selected)
 
     async def _media(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> str:
         service = MEDIA_SERVICES.get(arguments.get("action", ""))

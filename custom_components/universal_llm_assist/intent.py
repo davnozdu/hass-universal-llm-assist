@@ -350,11 +350,13 @@ def state_speech(state: Any) -> str:
 def summarize_states(states: Sequence[Any]) -> str:
     """Short answer for zone or whole house queries."""
     if not states:
-        return "Такого нет."
+        return "Ничего не нашёл."
     on = [s for s in states if s.state == "on"]
     if not on:
         return "Всё выключено."
-    return "Включено: " + ", ".join(s.name for s in on) + "."
+    names = [s.name for s in on[:5]]
+    tail = f" и ещё {len(on) - 5}" if len(on) > 5 else ""
+    return "Включено: " + ", ".join(names) + tail + "."
 
 
 def pick_status_states(states: Sequence[Any], kind: str | None) -> list[Any]:
