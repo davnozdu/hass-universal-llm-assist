@@ -136,15 +136,16 @@ async def _async_prime_model(
         hass,
         IntentSettings(
             model=str(settings.get(CONF_LOCAL_MODEL, "functiongemma-ha-ru-q8_0.gguf")),
-            timeout=int(settings.get(CONF_LOCAL_TIMEOUT, 60)),
+            timeout=180,  # первый разбор промпта на слабом CPU идёт десятки секунд
             fast=True,
         ),
     )
     try:
         entities = entities_of(hass)
+        LOGGER.info("Priming the local intent model with %d entities", len(entities))
         await client.async_chat(server.url, system_prompt(entities), "включи свет в зале")
     except Exception as err:  # noqa: BLE001 - warm-up must never break the setup
-        LOGGER.debug("warm-up skipped: %s", err)
+        LOGGER.warning("Local intent warm-up skipped: %s", err)
         return
     LOGGER.info("Local intent model is primed with %d entities", len(entities))
 
