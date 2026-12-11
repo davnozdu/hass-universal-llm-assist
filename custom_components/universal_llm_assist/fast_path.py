@@ -247,6 +247,8 @@ def place_words(phrase: str) -> list[str]:
     return result
 
 
+SWITCH_VERBS = tuple(ON_WORDS) + tuple(OFF_WORDS) + tuple(STATUS_WORDS)
+
 ACTION_FORMS = frozenset(
     {str(word).lower() for word in ON_WORDS + OFF_WORDS + STATUS_WORDS + tuple(MEDIA_WORDS)}
 )
@@ -478,7 +480,9 @@ def tie_candidates(
     phrase: str, entities: Sequence[Entity], domain: str | None = None
 ) -> tuple[Entity | None, list[Entity]]:
     """Победитель и спорящие с ним на равных. Второй список — для уточнения."""
-    words = set(phrase.split())
+    # Глагол включения/выключения — не примета прибора: без этого фраза «выключи свет
+    # в туалете» проигрывала сценарию «выключи ...», у которого в названии есть глагол.
+    words = set(phrase.split()) - set(SWITCH_VERBS)
     places = place_words(phrase)
     if domain is None:
         pool = [entity for entity in entities if entity.domain in CONTROLLABLE]
@@ -543,7 +547,7 @@ def tie_candidates(
     if places or domain is not None:
         pool_domains = {entity.domain for entity in pool}
         outside = set()
-        for word in words - set(places) - FILLER - GENERIC:
+        for word in words - set(places) - FILLER - GENERIC - set(ACTION_FORMS):
             owners = [entity for entity in entities if explains(entity, word)]
             if owners and not any(entity.domain in pool_domains for entity in owners):
                 outside.add(word)
@@ -750,6 +754,29 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
     if not text:
         return None
     places = place_words(text)
+
+    # Две комнаты в одной фразе: «включи свет в туалете и в ванной».
+    # Каждая комната разбирается отдельно и тем же набором правил; если хоть одна
+    # не даёт ровно одного прибора — молчим и отдаём фразу модели.
+    if len(places) >= 2:
+        picked: list[str] = []
+        for place in places:
+            rest = " ".join(word for word in text.split() if word == place or word not in set(places))
+            target, tied = tie_candidates(rest, entities)
+            if target is None or tied:
+                picked = []
+                break
+            picked.append(target.entity_id)
+        unique = list(dict.fromkeys(picked))
+        if len(unique) >= 2:
+            service = (
+                "turn_off"
+                if any(word in text for word in OFF_WORDS)
+                else "toggle"
+                if any(word in text for word in TOGGLE_WORDS)
+                else "turn_on"
+            )
+            return [Action("set_device_state", {"entity_ids": unique, "service": service})]
 
     # «весь свет» — единственная команда, которая намеренно не называет устройство
     if any(word in text for word in ALL_LIGHT):

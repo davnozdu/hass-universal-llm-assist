@@ -182,6 +182,37 @@ class ChannelScriptTest(unittest.TestCase):
         self.assertTrue(actions[0].arguments["entity_id"].startswith("light."))
 
 
+ROOMS = [
+    intent.Entity("light.svet_tualet_nightlight", "Свет туалет Ночник", "туалет", "light"),
+    intent.Entity("light.svet_vanna", "Свет ванна", "ванная", "light"),
+    intent.Entity("light.svet_vanna_nightlight", "Свет ванна Ночник", "ванная", "light"),
+    intent.Entity("script.stop_zal", "Выключи зал", "зал", "script"),
+]
+
+
+class TwoRoomsTest(unittest.TestCase):
+    """«Включи свет в туалете и в ванной» — две комнаты в одной фразе."""
+
+    def test_two_rooms_turn_on(self):
+        actions = fast_path.match("включи свет в туалете и в ванной", ROOMS)
+        self.assertEqual(len(actions), 1)
+        self.assertEqual(actions[0].name, "set_device_state")
+        self.assertEqual(actions[0].arguments["service"], "turn_on")
+        self.assertEqual(sorted(actions[0].arguments["entity_ids"]),
+                         ["light.svet_tualet_nightlight", "light.svet_vanna"])
+
+    def test_two_rooms_turn_off(self):
+        actions = fast_path.match("выключи свет в туалете и в ванной", ROOMS)
+        self.assertEqual(actions[0].arguments["service"], "turn_off")
+        self.assertEqual(len(actions[0].arguments["entity_ids"]), 2)
+
+    def test_verb_is_not_a_device_name(self):
+        # В доме есть сценарий «Выключи зал»: глагол не должен уводить фразу на него.
+        actions = fast_path.match("выключи свет в туалете", ROOMS)
+        self.assertEqual(actions[0].arguments["entity_id"], "light.svet_tualet_nightlight")
+        self.assertEqual(actions[0].arguments["service"], "turn_off")
+
+
 class SensorPickTest(unittest.TestCase):
     """«Какая влажность» не должна отвечать про батарейку датчика дыма."""
 

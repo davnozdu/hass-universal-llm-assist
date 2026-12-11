@@ -594,6 +594,11 @@ class LocalIntentHandler:
     def _resolve(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> list[str]:
         """entity_id / last / area / domain -> concrete entity ids."""
         by_id = {item.entity_id: item for item in entities}
+        many = arguments.get("entity_ids")
+        if isinstance(many, list) and many:
+            # Несколько приборов в одном вызове: «свет в туалете и в ванной».
+            ids = [str(item) for item in many]
+            return ids if all(item in by_id for item in ids) else []
         target = arguments.get("entity_id")
         if target == "last":
             self._prune()
