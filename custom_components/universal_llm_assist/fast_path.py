@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from typing import Any
 
 from .intents import Action, Entity
 from .selector import selector as statistical_selector
@@ -66,11 +67,13 @@ MEDIA_WORDS = {
 
 # Синонимы медиа: люди говорят «приостанови», «продолжи», «дальше».
 MEDIA_ACTIONS = {
-    "play_pause": ("пауза", "приостанови", "приостановить", "продолжи", "продолжай",
+    "play_pause": ("пауза", "паузу", "плей или пауза", "приостанови", "приостановить", "продолжи", "продолжай",
                    "сними с паузы", "плей", "воспроизведение", "стоп старт"),
-    "volume_up": ("громче", "погромче", "прибавь звук", "прибавь громкость", "увеличь звук",
+    "volume_up": ("громче", "погромче", "прибавь звук", "прибавь громкост", "увеличь звук",
+                  "увеличь громкост", "громкости",
                   "увеличь громкость"),
-    "volume_down": ("тише", "потише", "убавь звук", "убавь громкость", "уменьши звук",
+    "volume_down": ("тише", "потише", "убавь звук", "убавь громкост", "уменьши звук",
+                    "сбавь громкост",
                     "уменьши громкость", "сбавь громкость"),
     "next": ("следующий", "следующую", "дальше", "вперед", "вперёд", "переключи трек", "переключи песню"),
     "prev": ("предыдущий", "предыдущую", "назад трек", "верни трек", "верни песню", "назад"),
@@ -327,11 +330,6 @@ def tie_candidates(
             if hinted:
                 pool = hinted
             break
-    else:
-        if any(word in phrase for word in ("лампа", "лампу", "люстра", "люстру", "свет")) and "ночник" not in phrase:
-            other = [entity for entity in pool if "nightlight" not in entity.entity_id]
-            if other:
-                pool = other
 
     # «второй свет в зале», «вторая лампа в спальне» — у парных устройств есть _2.
     for ordinal, suffix in ORDINALS.items():
@@ -356,6 +354,15 @@ def tie_candidates(
             pool = explicit
         else:
             return None, []
+
+    # «свет/лампа/люстра» без слова «ночник» — это не ночник, но только если есть выбор:
+    # в комнате, где кроме ночника ничего нет, ночник и есть ответ.
+    if "ночник" not in phrase and any(
+        word in phrase for word in ("лампа", "лампу", "люстра", "люстру", "свет")
+    ):
+        other = [entity for entity in pool if "nightlight" not in entity.entity_id]
+        if other:
+            pool = other
 
     # Слово фразы живёт в другом домене («телевизор» среди ламп): этот пул не тот,
     # решать по нему нельзя — пусть попробует общий проход или модель.
@@ -484,6 +491,12 @@ def pick_sensor(text: str, entities: Sequence[Entity]) -> Entity | None:
     return best
 
 
+def _clarify(candidates: Sequence[Entity], action: str, extra: dict[str, Any] | None = None) -> Action:
+    arguments: dict[str, Any] = {"candidates": [item.entity_id for item in candidates[:3]], "action": action}
+    arguments.update(extra or {})
+    return Action("clarify", arguments)
+
+
 def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
     """Вернуть действия, если фраза разбирается шаблоном. Иначе None -> модель."""
     text = normalize(phrase)
@@ -510,9 +523,11 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
     # Цвет: «сделай свет в зале синим»
     for root, color in COLORS.items():
         if root in text:
-            target = pick(text, entities, "light")
+            target, tied = tie_candidates(text, entities, "light")
             if target is not None and target.domain == "light":
                 return [Action("set_light_color", {"entity_id": target.entity_id, "color": color})]
+            if len(tied) > 1:
+                return [_clarify(tied, "set_light_color", {"color": color})]
             break
 
     # Сценарии: «запусти Москва 24 в зале»
@@ -523,7 +538,7 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
 
     # Яркость: «яркость 30», «ярче», «тусклее на 20»
     if "ярк" in text or "процент" in text or any(word in text for word in UP_WORDS + DOWN_WORDS):
-        target = pick(text, entities, "light")
+        target, tied = tie_candidates(text, entities, "light")
         if target is not None and target.domain == "light":
             if any(word in text for word in DOWN_WORDS):
                 step = number_from(text, 20) or 20
@@ -534,14 +549,26 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
             value = number_from(text)
             if value is not None:
                 return [Action("set_brightness", {"entity_id": target.entity_id, "value": max(1, min(100, value))})]
+        elif len(tied) > 1:
+            extra: dict[str, Any] = {}
+            if any(word in text for word in DOWN_WORDS):
+                extra = {"step": -abs(number_from(text, 20) or 20)}
+            elif any(word in text for word in UP_WORDS):
+                extra = {"step": abs(number_from(text, 20) or 20)}
+            elif number_from(text) is not None:
+                extra = {"value": max(1, min(100, number_from(text) or 1))}
+            return [_clarify(tied, "set_brightness", extra)]
         # не свет — возможно, это про звук, идём дальше
 
     # Медиа: «приостанови телевизор», «сделай громче в зале»
     for action, phrases in MEDIA_ACTIONS.items():
         if any(phrase in text for phrase in phrases):
-            target = pick(text, entities, "media_player")
+            target, tied = tie_candidates(text, entities, "media_player")
             if target is not None and target.domain == "media_player":
                 return [Action("media_control", {"entity_id": target.entity_id, "action": action})]
+            if len(tied) > 1:
+                # Две колонки в одной комнате: «гугл в спальне» — какая?
+                return [_clarify(tied, "media_control", {"action": action})]
             return None  # без имени плеера пусть решает модель
 
     # Вопрос о состоянии
