@@ -364,3 +364,71 @@ class MassGuardTest(unittest.TestCase):
     def test_single_target_survives(self):
         action = intent.Action("set_device_state", {"entity_id": "light.zal", "service": "turn_on"})
         self.assertEqual(len(fast_path.drop_mass([action], "какая погода в Риме")), 1)
+
+
+class HouseNameTest(unittest.TestCase):
+    """Выбор прибора по настоящим именам: русское имя важнее поля area.
+
+    Проверки на живом доме: лампа «Свет в зале» проигрывала сущности «Зал»
+    из реестра, а «какая температура в спальне» уходила в датчик увлажнителя.
+    """
+
+    HOUSE = [
+        intent.Entity("light.yeelight_ceiling20", "Свет в зале", None, "light"),
+        intent.Entity("light.zal", "Зал", "Гостиная", "light"),
+        intent.Entity("light.zal_2", "Увлажнитель Зал", "Гостиная", "light"),
+        intent.Entity("light.svet_zal_nightlight", "Свет в зале Ночник", None, "light"),
+        intent.Entity("sensor.spalnia_temperature", "Спальня Температура", None, "sensor"),
+        intent.Entity("sensor.spalnia_humidity_2", "Увлажнитель спальня Humidity", "Спальня", "sensor"),
+        intent.Entity("sensor.nas702ac4_system_temperature", "NAS702AC4 Температура системы", "Кухня", "sensor"),
+    ]
+
+    def calls(self, phrase):
+        actions = fast_path.match(phrase, self.HOUSE)
+        return None if actions is None else [(a.name, a.arguments) for a in actions]
+
+    def test_exact_name_beats_room_from_registry(self):
+        self.assertEqual(
+            self.calls("включи свет в зале"),
+            [("set_device_state", {"entity_id": "light.yeelight_ceiling20", "service": "turn_on"})],
+        )
+
+    def test_lamp_is_the_same_request_as_light(self):
+        self.assertEqual(
+            self.calls("включи лампу в зале"),
+            [("set_device_state", {"entity_id": "light.yeelight_ceiling20", "service": "turn_on"})],
+        )
+
+    def test_humidifier_is_not_light(self):
+        self.assertEqual(
+            self.calls("включи увлажнитель в зале"),
+            [("set_device_state", {"entity_id": "light.zal_2", "service": "turn_on"})],
+        )
+        self.assertNotIn(
+            "light.zal_2",
+            str(self.calls("включи свет в зале")),
+        )
+
+    def test_room_temperature_is_not_humidifier_temperature(self):
+        self.assertEqual(
+            self.calls("какая температура в спальне"),
+            [("get_device_status", {"entity_id": "sensor.spalnia_temperature"})],
+        )
+
+    def test_host_temperature_is_not_a_room_measurement(self):
+        self.assertIsNone(self.calls("какая температура на кухне"))
+
+    def test_twins_are_only_what_worth_asking(self):
+        # «Свет коридор» и «Свет коридор 2» человек различит только номером.
+        twins = [
+            intent.Entity("light.a", "Свет коридор", "Коридор", "light"),
+            intent.Entity("light.b", "Свет коридор 2", "Коридор", "light"),
+        ]
+        self.assertTrue(fast_path.numbered_twins(twins))
+        # Разные названия — это сомнение: его разбирает модель, а не переспрос.
+        different = [
+            intent.Entity("light.a", "Свет коридор", "Коридор", "light"),
+            intent.Entity("light.b", "Лампа коридор", "Коридор", "light"),
+        ]
+        self.assertFalse(fast_path.numbered_twins(different))
+        self.assertFalse(fast_path.numbered_twins(twins[:1]))

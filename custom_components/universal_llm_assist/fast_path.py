@@ -141,6 +141,12 @@ EXTRA_ALIASES = {
 # Слова, которые не выделяют конкретный прибор: по одному «свет» нельзя понять, какая лампа.
 GENERIC = {"свет", "лампа", "лампы", "люстра", "освещение", "светильник"}
 
+# Просьба про свет: человек говорит «лампа» и «свет» об одном и том же.
+LIGHT_SYNONYMS = frozenset(
+    {"свет", "лампа", "лампу", "лампы", "лампой", "лампочка", "лампочку", "освещение"}
+)
+
+
 
 def aliases(entity: Entity) -> list[str]:
     """Все слова, по которым человек может назвать это устройство."""
@@ -180,6 +186,10 @@ def word_hit(alias_word: str, phrase_words: set[str]) -> bool:
     """Слово названия совпало с каким-то словом фразы (по корню)."""
     if len(alias_word) < 3:
         return alias_word in phrase_words
+    # «лампа», «свет», «освещение» — одно и то же просьба: «включи лампу в зале»
+    # должно попадать в «Свет в зале», а не в «Зал» из реестра.
+    if alias_word in LIGHT_SYNONYMS and phrase_words & LIGHT_SYNONYMS:
+        return True
     root = stem(alias_word)
     return any(word == alias_word or word.startswith(root) for word in phrase_words)
 
@@ -291,6 +301,24 @@ def explains(entity: Entity, token: str) -> bool:
     return any(word_hit(word, {token}) for word in aliases(entity))
 
 
+def names_place(entity: Entity, token: str) -> bool:
+    """Название прибора называет место по словам: «Свет в зале» — «зале».
+
+    `score` считает совпадение по словам, а объяснение места раньше сравнивало
+    название целиком. Из-за этого фильтр места выбрасывал устройство, чьё имя
+    точнее всех совпало с фразой, и «свет в зале» уходил на «Зал» из реестра.
+    Служебные слова («в», «на») в названии ничего не объясняют.
+    """
+    if token in GENERIC:
+        return False
+    return any(
+        word_hit(word, {token})
+        for alias in aliases(entity)
+        for word in alias.split()
+        if len(word) >= 3 and word not in PLACE_PREPOSITIONS
+    )
+
+
 def device_tokens(phrase: str, entities: Sequence[Entity]) -> set[str]:
     """Слова фразы, которые называют прибор: без места, служебных и общих слов."""
     words = set(phrase.split()) - set(place_words(phrase)) - FILLER - GENERIC
@@ -298,8 +326,12 @@ def device_tokens(phrase: str, entities: Sequence[Entity]) -> set[str]:
 
 
 def explained_tokens(entity: Entity, words: set[str]) -> set[str]:
-    """Какие слова фразы это устройство объясняет своим названием."""
-    return {word for word in words if explains(entity, word)}
+    """Какие слова фразы это устройство объясняет своим названием.
+
+    По словам названия, как `score`: «Свет в зале» объясняет «зале», и тогда
+    «Зал» из реестра не выглядит более точным ответом.
+    """
+    return {word for word in words if names_place(entity, word)}
 
 
 # Слово во фразе -> что должно быть в entity_id: «ночник» — это не люстра.
@@ -307,6 +339,66 @@ KIND_HINTS = {
     "ночник": ("nightlight",),
     "ночная лампа": ("nightlight",),
 }
+
+# Синонимы, которыми просят свет: «лампа», «люстра», «освещение» — то же самое.
+LIGHT_WORDS = (
+    "свет", "лампа", "лампы", "лампу", "лампоч", "люстра", "люстру", "освещение",
+    "светильник", "подсветка", "подсветку",
+)
+
+# Техника, которую HA тоже отдаёт как light. Светом она не является, и «включи свет»
+# не должен упираться в неё, даже если комната в её названии совпала.
+APPLIANCE_ROOTS = (
+    "увлажнит", "вентилятор", "обогревател", "кондиционер", "осушител", "очистител",
+    "ионизатор", "аромадиффузор",
+)
+
+
+def wants_light(phrase: str) -> bool:
+    """Фраза просит свет, а не другой прибор."""
+    return any(word in phrase for word in LIGHT_WORDS)
+
+
+def names_appliance(entity: Entity) -> bool:
+    """«Увлажнитель Зал» — техника, а не лампа, хотя домен light."""
+    haystack = normalize(f"{entity.name or ''} {entity.entity_id}")
+    return any(root in haystack for root in APPLIANCE_ROOTS)
+
+
+def wants_appliance(phrase: str) -> bool:
+    """Фраза называет саму технику: «включи увлажнитель» — тогда её и берём."""
+    return any(root in phrase for root in APPLIANCE_ROOTS)
+
+
+HOST_METRIC_WORDS = (
+    "system_temperature", "температура системы", "system status", "статус системы",
+    "system_", "процессор", "нагрузка",
+)
+
+
+def names_host_metric(entity: Entity) -> bool:
+    """Датчик самой железки (NAS, роутер), а не измерение комнаты."""
+    blob = f"{entity.entity_id} {entity.name or ''}".lower()
+    return any(word in blob for word in HOST_METRIC_WORDS)
+
+
+
+
+def numbered_twins(candidates: Sequence[Entity]) -> bool:
+    """«Свет зал» и «Свет зал 2» — одно название с номером: только их и стоит спрашивать.
+
+    Всё остальное, где правила сомневаются, разбирает модель, а не переспрос.
+    """
+    if len(candidates) < 2:
+        return False
+    bases = set()
+    for entity in candidates:
+        base = re.sub(r"[\s_\-]*\d+$", "", normalize(entity.name or ""))
+        if not base:
+            return False
+        bases.add(base)
+    return len(bases) == 1
+
 
 
 # Чем можно управлять. Датчик — нельзя: «переключи подсветку» не должен
@@ -403,7 +495,7 @@ def tie_candidates(
                 pool = paired
             break
     if places:
-        in_place = [entity for entity in pool if all(explains(entity, place) for place in places)]
+        in_place = [entity for entity in pool if all(names_place(entity, place) for place in places)]
         # Плеер обычно без зоны: «телевизор в зале» не должен остаться без адресата
         # только потому, что комната у него не заполнена в реестре.
         explicit = [
@@ -425,12 +517,15 @@ def tie_candidates(
 
     # «свет/лампа/люстра» без слова «ночник» — это не ночник, но только если есть выбор:
     # в комнате, где кроме ночника ничего нет, ночник и есть ответ.
-    if "ночник" not in phrase and any(
-        word in phrase for word in ("лампа", "лампу", "люстра", "люстру", "свет")
-    ):
+    if wants_light(phrase):
         other = [entity for entity in pool if "nightlight" not in entity.entity_id]
         if other:
             pool = other
+        # Увлажнитель, вентилятор и прочая техника тоже отдаются как light, но светом
+        # не являются: «включи свет в зале» не должен упираться в «Увлажнитель Зал».
+        kept = [entity for entity in pool if not names_appliance(entity)]
+        if kept:
+            pool = kept
 
     # Слово фразы живёт только в другом домене («телевизор» среди ламп): пул не тот,
     # решать по нему нельзя — пусть попробует общий проход или модель. Но если слово
@@ -459,17 +554,13 @@ def tie_candidates(
         guess = statistical_selector().choose(phrase, allowed)
         if guess is not None:
             return guess, []
-        if len(top) > 1:
-            # Статистика тоже не уверена: «свет в туалете» — лампа или ночник? Спросим.
+        # Спрашивать есть смысл, только если это близнецы «Свет зал» и «Свет зал 2»:
+        # их и человек различит только номером. Всё остальное — сомнение, и его
+        # разбирает модель: первый уровень не гадает.
+        if len(top) > 1 and numbered_twins(top):
             return None, top
         return None, []
     winner = top[0]
-
-    # Правила выбрали одно, модель уверенно — другое: покажем оба и спросим.
-    allowed = [entity for entity in pool if not domain or entity.domain == domain]
-    guess = statistical_selector().choose(phrase, allowed)
-    if guess is not None and guess.entity_id != winner.entity_id:
-        return None, [winner, guess]
 
     # Фраза назвала слово, которое объясняет другой прибор, а победитель — нет:
     # «телевизор Sony» не должен уехать на первый попавшийся телевизор.
@@ -479,7 +570,7 @@ def tie_candidates(
             continue
         extra = explained_tokens(entity, words) - own - FILLER
         if extra:
-            return None, [winner, entity]
+            return None, []
 
     if domain is None and winner.domain == "sensor":
         return None, []
@@ -534,6 +625,7 @@ def pick_sensor(text: str, entities: Sequence[Entity]) -> Entity | None:
     честнее промолчать, чем ответить про температуру системы на NAS или увлажнитель.
     """
     wanted = sensor_kinds(text)
+    places = place_words(text)
     rooms = {entity.area for entity in entities if entity.area and room_hit(entity.area, text)}
     candidates = [
         entity
@@ -541,7 +633,28 @@ def pick_sensor(text: str, entities: Sequence[Entity]) -> Entity | None:
         if entity.domain == "sensor"
         and (not wanted or any(kind in f"{entity.entity_id} {entity.name}".lower() for kind in wanted))
     ]
-    if rooms:
+    # Датчик увлажнителя — это датчик увлажнителя, а не комнаты: «какая температура
+    # в спальне» спрашивает про спальню, пока об увлажнителе не сказали словами.
+    if not wants_appliance(text):
+        kept = [entity for entity in candidates if not names_appliance(entity)]
+        if kept:
+            candidates = kept
+    # Метрика самой железки («NAS702AC4 Температура системы») — не температура комнаты,
+    # даже если сервер физически стоит на кухне. Спрашивают о ней только словами.
+    if not any(word in text for word in ("nas", "систем", "сервер", "желез")):
+        candidates = [entity for entity in candidates if not names_host_metric(entity)]
+    if places:
+        # Комната обычно есть в названии («Спальня Температура»), а поле area у таких
+        # датчиков пустое — тогда решает название, иначе ответ уедет к увлажнителю.
+        named = [entity for entity in candidates if all(names_place(entity, place) for place in places)]
+        if named:
+            candidates = named
+        else:
+            in_room = [entity for entity in candidates if rooms and entity.area in rooms]
+            if not in_room:
+                return None
+            candidates = in_room
+    elif rooms:
         in_room = [entity for entity in candidates if entity.area in rooms]
         if not in_room:
             return None
