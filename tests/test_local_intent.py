@@ -348,3 +348,19 @@ class ChoiceTest(unittest.TestCase):
             self.calls("что с ночник в ванной"),
             [("get_device_status", {"entity_id": "light.svet_vanna_nightlight"})],
         )
+
+
+class MassGuardTest(unittest.TestCase):
+    """Массовый вызов от модели допустим только по явной просьбе."""
+
+    def test_all_kept_when_asked(self):
+        action = intent.Action("set_device_state", {"entity_id": "all", "service": "turn_off"})
+        self.assertEqual(len(fast_path.drop_mass([action], "выключи свет")), 1)
+
+    def test_all_dropped_for_unrelated_question(self):
+        action = intent.Action("set_device_state", {"entity_id": "all", "service": "turn_on"})
+        self.assertEqual(fast_path.drop_mass([action], "какая погода в Риме"), [])
+
+    def test_single_target_survives(self):
+        action = intent.Action("set_device_state", {"entity_id": "light.zal", "service": "turn_on"})
+        self.assertEqual(len(fast_path.drop_mass([action], "какая погода в Риме")), 1)

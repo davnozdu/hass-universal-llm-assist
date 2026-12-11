@@ -514,6 +514,33 @@ def _clarify(candidates: Sequence[Entity], action: str, extra: dict[str, Any] | 
     return Action("clarify", arguments)
 
 
+MASS_WORDS = ("свет", "ламп", "люстр", "освещ", "подсвет", "весь дом", "всю квартиру")
+
+
+def mass_allowed(phrase: str) -> bool:
+    """«Весь дом» — только когда об этом попросили словами."""
+    text = phrase.lower()
+    return any(word in text for word in MASS_WORDS)
+
+
+def drop_mass(actions: Sequence[Action], phrase: str) -> list[Action]:
+    """Убирает вызовы «включи всё», если фраза об этом не просила.
+
+    Модель на 270M иногда отвечает массовым вызовом на посторонний вопрос
+    («какая погода в Риме» → включить весь свет). Такое лучше считать «не понял».
+    """
+    if mass_allowed(phrase):
+        return list(actions)
+    kept: list[Action] = []
+    for action in actions:
+        target = str(action.arguments.get("entity_id") or "")
+        area = str(action.arguments.get("area") or "")
+        if target in ("all", "*", "") or area in ("дом", "весь дом"):
+            continue
+        kept.append(action)
+    return kept
+
+
 def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
     """Вернуть действия, если фраза разбирается шаблоном. Иначе None -> модель."""
     text = normalize(phrase)

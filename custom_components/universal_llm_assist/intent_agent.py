@@ -27,7 +27,7 @@ from homeassistant.helpers.event import async_call_later
 
 from .budget import Deadline
 from .fast_path import choose as fast_choose
-from .fast_path import match as fast_match
+from .fast_path import drop_mass, match as fast_match
 from .intents import (
     COVER_SERVICES,
     DOMAINS,
@@ -259,6 +259,7 @@ class LocalIntentHandler:
         actions = [action for action in actions if action is not None]
         if not actions:
             actions = parse_calls(str(message.get("content") or ""))
+        actions = drop_mass(actions, user_input.text)
         if not actions:
             # The model answered with plain text: this is not a command it can run.
             return None
