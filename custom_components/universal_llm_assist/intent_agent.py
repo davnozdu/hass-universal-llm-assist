@@ -272,21 +272,21 @@ class LocalIntentHandler:
 
         if fast:
             LOGGER.debug("fast path: %s", phrase)
-            return await self._async_run(user_input, fast, entities, phrase)
+            return await self._async_run_actions(user_input, fast, entities, phrase)
 
         if self._learned is not None:
             known = self._learned.lookup(phrase, [item.entity_id for item in entities])
             if known:
                 LOGGER.debug("learned rule: %s", phrase)
                 actions = [Action(name, dict(arguments)) for name, arguments in known]
-                result = await self._async_run(user_input, actions, entities, phrase, learn=False)
+                result = await self._async_run_actions(user_input, actions, entities, phrase, learn=False)
                 if result is not None:
                     return result
 
         actions = await self._async_model_actions(phrase, entities)
         if not actions:
             return None
-        return await self._async_run(user_input, actions, entities, phrase, short=True)
+        return await self._async_run_actions(user_input, actions, entities, phrase, short=True)
 
     async def _async_confirm_step(
         self, user_input: conversation.ConversationInput, entities: list[Entity]
@@ -312,13 +312,13 @@ class LocalIntentHandler:
             resolved = await self._async_model_actions(phrase, entities)
             if not resolved:
                 return None
-            return await self._async_run(user_input, resolved, entities, phrase, short=True)
+            return await self._async_run_actions(user_input, resolved, entities, phrase, short=True)
         # Отвечать на вопрос можно только «да» (молчание) или «нет». Прочие фразы
         # в это окно отбрасываются: команда уже записана как верная.
         LOGGER.debug("ответ на «верно?»: %s", user_input.text)
         return self._result(user_input, "Хорошо, записал.")
 
-    async def _async_run(
+    async def _async_run_actions(
         self,
         user_input: conversation.ConversationInput,
         actions: Sequence[Action],
