@@ -87,6 +87,16 @@ class LocalVoiceSTT(SpeechToTextEntity):
         # A WAV file (HTTP API) or raw PCM (Assist pipeline).
         if pcm[:4] == b"RIFF" and (pos := pcm.find(b"data", 12)) != -1:
             pcm = pcm[pos + 8 :]
+        # Гул и громкость: распознаватель получает уже готовый звук.
+        from .audio_clean import clean_pcm, save_last_wav
+
+        raw = pcm
+        pcm = await self.hass.async_add_executor_job(clean_pcm, pcm)
+        if LOGGER.isEnabledFor(logging.DEBUG):
+            # Живая запись последней фразы: по ней видно, где шум, а где речь.
+            await self.hass.async_add_executor_job(
+                save_last_wav, raw, self.hass.config.path("local_voice", "last_stt_raw.wav")
+            )
         try:
             text = await self._runtime.recognize(pcm)
         except EngineError as err:
