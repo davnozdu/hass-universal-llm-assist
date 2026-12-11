@@ -1,6 +1,7 @@
 """Conversation agent for Ollama Cloud, DeepSeek, Groq, and Gemini."""
 
 import logging
+import time
 from typing import Literal
 
 from homeassistant.components import conversation
@@ -111,6 +112,35 @@ class UniversalLLMConversation(
         await super().async_will_remove_from_hass()
 
     async def _async_handle_message(
+        self,
+        user_input: conversation.ConversationInput,
+        chat_log: conversation.ChatLog,
+    ) -> conversation.ConversationResult:
+        # Любое исключение здесь раньше уходило в Assist как ошибка пайплайна —
+        # колонка показывала красное кольцо вместо ответа. Теперь оно логируется
+        # целиком, а человек слышит короткую фразу.
+        started = time.monotonic()
+        LOGGER.debug("запрос: «%s»", user_input.text)
+        try:
+            result = await self._async_handle_text(user_input, chat_log)
+        except Exception:  # noqa: BLE001 - обработчик не должен ронять пайплайн
+            LOGGER.exception("сбой обработки запроса «%s»", user_input.text)
+            response = intent_helper.IntentResponse(language=user_input.language)
+            response.async_set_speech("Что-то сломалось, повтори ещё раз.")
+            return conversation.ConversationResult(
+                response=response,
+                conversation_id=user_input.conversation_id,
+                continue_conversation=False,
+            )
+        LOGGER.debug(
+            "ответ за %.2f с: «%s», продолжаем: %s",
+            time.monotonic() - started,
+            result.response.speech.get("plain", {}).get("speech", ""),
+            result.continue_conversation,
+        )
+        return result
+
+    async def _async_handle_text(
         self,
         user_input: conversation.ConversationInput,
         chat_log: conversation.ChatLog,
