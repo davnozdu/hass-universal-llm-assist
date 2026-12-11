@@ -256,6 +256,14 @@ class ShortReplyTest(unittest.TestCase):
             intent.SHORT_REPLY,
         )
 
+    def test_missing_sensor_does_not_hit_a_lamp(self):
+        """Просили температуру на кухне, датчика нет — про лампу «Lenta Temperature» не отвечаем."""
+        entities = [
+            intent.Entity("light.lenta1_temperature", "Lenta1 Temperature", "кухня", "light"),
+            intent.Entity("sensor.spalnia_temperature", "температура в спальне", "спальня", "sensor"),
+        ]
+        self.assertIsNone(fast_path.match("какая температура на кухне", entities))
+
     def test_status_keeps_the_reading(self):
         self.assertEqual(
             intent.command_speech("get_device_status", "Спальня Влажность: 43 %.", short=True),

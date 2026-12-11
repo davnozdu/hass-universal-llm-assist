@@ -208,13 +208,29 @@ SENSOR_KIND_WORDS = {
 }
 
 
+def room_hit(area: str, text: str) -> bool:
+    """«кухня» должна находиться в «на кухне»: сравниваем по корню без окончания."""
+    root = area.lower().rstrip("аяыио")
+    return len(root) >= 3 and root in text
+
+
+def sensor_kinds(text: str) -> list[str]:
+    """О каких измерениях спрашивают: температура, влажность, углекислый газ."""
+    return [kind for kind, words in SENSOR_KIND_WORDS.items() if any(word in text for word in words)]
+
+
 def pick_sensor(text: str, entities: Sequence[Entity]) -> Entity | None:
     """Датчик под вопрос: «какая влажность в спальне» не должен попадать в датчик дыма."""
-    wanted = [kind for kind, words in SENSOR_KIND_WORDS.items() if any(word in text for word in words)]
+    wanted = sensor_kinds(text)
+    # Если фраза называет комнату, датчик должен быть именно там: иначе на
+    # «какая температура на кухне» отвечала спальня.
+    rooms = {entity.area for entity in entities if entity.area and room_hit(entity.area, text)}
     best = None
     best_score = 0
     for entity in entities:
         if entity.domain != "sensor":
+            continue
+        if rooms and entity.area not in rooms:
             continue
         haystack = f"{entity.entity_id} {entity.name}".lower()
         if wanted and not any(kind in haystack for kind in wanted):
@@ -223,10 +239,15 @@ def pick_sensor(text: str, entities: Sequence[Entity]) -> Entity | None:
         if current > best_score:
             best, best_score = entity, current
     if best is None and wanted:
+        # Фраза называет комнату — значит датчик должен быть именно там. Иначе
+        # «какая температура на кухне» отвечало бы спальней (или лампой).
         for entity in entities:
             haystack = f"{entity.entity_id} {entity.name}".lower()
-            if entity.domain == "sensor" and any(kind in haystack for kind in wanted):
-                return entity
+            if entity.domain != "sensor" or not any(kind in haystack for kind in wanted):
+                continue
+            if rooms and entity.area not in rooms:
+                continue
+            return entity
     return best
 
 
@@ -313,6 +334,10 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
             sensor = pick_sensor(text, entities)
             if sensor is not None:
                 return [Action("get_device_status", {"entity_id": sensor.entity_id})]
+            if sensor_kinds(text):
+                # Спрашивали показание, а нужного датчика нет. Ответить про лампу,
+                # в имени которой случайно есть «температура», хуже, чем промолчать.
+                return None
         target = (pick(text, entities, "light") if wants_light else None) or pick(text, entities)
         if target is not None:
             return [Action("get_device_status", {"entity_id": target.entity_id})]
