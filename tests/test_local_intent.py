@@ -163,6 +163,25 @@ if __name__ == "__main__":
 
 
 
+class ChannelScriptTest(unittest.TestCase):
+    """Канал живёт сценарием: «включи Москва 24 в зале» и «... Москва 24 зал»."""
+
+    def test_place_preposition_finds_the_channel(self):
+        actions = fast_path.match("включи москва 24 в зале", ENTITIES)
+        self.assertEqual([(item.name, item.arguments) for item in actions],
+                         [("run_script", {"script_id": "script.google_zal_24"})])
+
+    def test_channel_without_preposition(self):
+        actions = fast_path.match("включи москва 24 зал", ENTITIES)
+        self.assertEqual([(item.name, item.arguments) for item in actions],
+                         [("run_script", {"script_id": "script.google_zal_24"})])
+
+    def test_light_is_not_a_script(self):
+        actions = fast_path.match("включи свет в зале", ENTITIES)
+        self.assertEqual(actions[0].name, "set_device_state")
+        self.assertTrue(actions[0].arguments["entity_id"].startswith("light."))
+
+
 class SensorPickTest(unittest.TestCase):
     """«Какая влажность» не должна отвечать про батарейку датчика дыма."""
 

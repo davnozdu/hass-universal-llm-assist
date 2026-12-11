@@ -749,6 +749,7 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
     text = normalize(phrase)
     if not text:
         return None
+    places = place_words(text)
 
     # «весь свет» — единственная команда, которая намеренно не называет устройство
     if any(word in text for word in ALL_LIGHT):
@@ -777,11 +778,36 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
                 return [_clarify(tied, "set_light_color", {"color": color})]
             break
 
-    # Сценарии: «запусти Москва 24 в зале»
-    if any(verb in text for verb in SCRIPT_VERBS):
-        script = pick(text, entities, "script")
-        if script is not None and script.domain == "script":
-            return [Action("run_script", {"script_id": script.entity_id})]
+    # Сценарии и каналы: «запусти Москва 24 в зале», но и «включи Москва 24 в зале».
+    # Каналы в этом доме живут сценариями, и «включи» — обычный глагол для канала.
+    # Сценарий выигрывает, если его название объясняет все названные слова фразы,
+    # а комната из предлога («в зале») отсекает соседний канал из другой комнаты.
+    scripts = [entity for entity in entities if entity.domain == "script"]
+    if scripts:
+        named = {
+            word
+            for word in set(text.split()) - set(place_words(text)) - FILLER - set(GENERIC) - set(ACTION_FORMS)
+            if len(word) >= 3 and not word.isdigit()
+        }
+        covering = [entity for entity in scripts if named and explained_tokens(entity, named) >= named]
+        if covering and places:
+            in_place = [
+                entity for entity in covering if all(names_place(entity, place) for place in places)
+            ]
+            if in_place:
+                covering = in_place
+        digits = {word for word in set(text.split()) if word.isdigit()}
+        if len(covering) > 1 and digits:
+            # «Москва 24 в зале» и «Москва 1 в зале» — номер канала и есть примета.
+            by_number = [entity for entity in covering if all(item in entity.name for item in digits)]
+            if len(by_number) == 1:
+                covering = by_number
+        if any(verb in text for verb in SCRIPT_VERBS):
+            script = covering[0] if covering else pick(text, entities, "script")
+            if script is not None:
+                return [Action("run_script", {"script_id": script.entity_id})]
+        elif len(covering) == 1:
+            return [Action("run_script", {"script_id": covering[0].entity_id})]
 
     # Яркость: «яркость 30», «ярче», «тусклее на 20»
     if "ярк" in text or "процент" in text or any(word in text for word in UP_WORDS + DOWN_WORDS):

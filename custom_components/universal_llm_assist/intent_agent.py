@@ -161,7 +161,9 @@ class LocalIntentHandler:
         for store, ttl, limit, at in (
             (self._last_entity, self.LAST_TTL, self.LAST_LIMIT, 1),
             (self._pending, self.PENDING_TTL, self.PENDING_LIMIT, 0),
-            (self._confirm, self._settings.confirm_window, self.CONFIRM_LIMIT, 0),
+            # На «нет» человеку нужно время: окно «верно?» живёт не меньше двадцати
+            # секунд, даже если в настройках стоит шесть.
+            (self._confirm, max(self._settings.confirm_window, 20.0), self.CONFIRM_LIMIT, 0),
         ):
             for key in [key for key, value in store.items() if now - value[at] > ttl]:
                 store.pop(key, None)
