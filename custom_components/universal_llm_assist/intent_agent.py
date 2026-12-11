@@ -28,7 +28,14 @@ from homeassistant.helpers.event import async_call_later
 from .budget import Deadline
 from .fast_path import choose as fast_choose
 from .confirm import is_affirmation, is_negation, rollback_calls, snapshot_states
-from .fast_path import drop_mass, drop_switch_on_question, has_signal, match as fast_match
+from .fast_path import (
+    drop_mass,
+    drop_switch_on_question,
+    has_action_verb,
+    has_signal,
+    match as fast_match,
+    sensor_kinds,
+)
 from .intents import (
     COVER_SERVICES,
     DOMAINS,
@@ -455,8 +462,15 @@ class LocalIntentHandler:
         actions = [action for action in actions if action is not None]
         if not actions:
             actions = parse_calls(str(message.get("content") or ""))
+        LOGGER.debug("модель предложила: %s", [(a.name, a.arguments) for a in actions])
         # Вопрос «какая температура на кухне» модель закрывала включением трёх ламп.
         actions = drop_switch_on_question(actions, phrase)
+        LOGGER.debug(
+            "после фильтра вопроса: kinds=%s verbs=%s -> %s",
+            sensor_kinds(phrase),
+            has_action_verb(phrase),
+            [(a.name, a.arguments) for a in actions],
+        )
         return drop_mass(actions, phrase) or None
 
     async def async_dry_run(self, phrase: str, entities: list[Entity]) -> list[Action] | None:
@@ -566,6 +580,12 @@ class LocalIntentHandler:
         domain = arguments.get("domain")
         if target and target != "all" and target in by_id:
             return [target]
+        # Названный прибор, которого нет в доме, — это ошибка адресата, а не «весь дом».
+        # Модель на 270M называет правдоподобные id (sensor.chunin_temperature), и откат
+        # на «все лампы и розетки» давал ответ «Включено: Зал, Увлажнитель Зал…».
+        if isinstance(target, str) and "." in target and target != "all":
+            return []
+
         if target == "all" and not domain:
             # «весь свет» means lamps only, not every device in the house
             domain = "light"
