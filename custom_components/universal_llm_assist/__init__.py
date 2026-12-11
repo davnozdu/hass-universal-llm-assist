@@ -9,7 +9,13 @@ from pathlib import Path
 
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .const import CONF_PROVIDER, DOMAIN, LOCAL_PROVIDER
+from .const import (
+    CONF_LOCAL_MODEL,
+    CONF_LOCAL_TIMEOUT,
+    CONF_PROVIDER,
+    DOMAIN,
+    LOCAL_PROVIDER,
+)
 from .engine import EngineError, binary_path
 from .llama import LlamaError, LlamaServer
 from .local_voice import LocalVoiceRuntime
@@ -109,8 +115,38 @@ async def _async_prepare_llama(
 ) -> None:
     """Keep the model off the startup path: the agent answers as soon as it is up."""
     server = await async_start_llama(hass, entry, settings)
-    if server is not None:
-        hass.data.setdefault(DOMAIN, {}).setdefault("llama", {})[entry.entry_id] = server
+    if server is None:
+        return
+    hass.data.setdefault(DOMAIN, {}).setdefault("llama", {})[entry.entry_id] = server
+    await _async_prime_model(hass, server, settings)
+
+
+async def _async_prime_model(
+    hass: HomeAssistant, server: LlamaServer, settings: dict
+) -> None:
+    """One throwaway request so the system prompt is already in the model's cache.
+
+    Parsing the device list costs tens of seconds on a weak CPU; doing it at startup
+    means the first real phrase is answered as fast as the rest.
+    """
+    from .intent_agent import IntentSettings, LocalModelClient, entities_of  # local import: no cycles
+    from .intents import system_prompt
+
+    client = LocalModelClient(
+        hass,
+        IntentSettings(
+            model=str(settings.get(CONF_LOCAL_MODEL, "functiongemma-ha-ru-q8_0.gguf")),
+            timeout=int(settings.get(CONF_LOCAL_TIMEOUT, 60)),
+            fast=True,
+        ),
+    )
+    try:
+        entities = entities_of(hass)
+        await client.async_chat(server.url, system_prompt(entities), "включи свет в зале")
+    except Exception as err:  # noqa: BLE001 - warm-up must never break the setup
+        LOGGER.debug("warm-up skipped: %s", err)
+        return
+    LOGGER.info("Local intent model is primed with %d entities", len(entities))
 
 
 async def async_update_options(hass: HomeAssistant, entry: ConfigEntry) -> None:

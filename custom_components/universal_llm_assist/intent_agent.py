@@ -398,7 +398,7 @@ DOMAIN_PRIORITY = {
     "sensor": 7,
 }
 # Промпт с сотнями сущностей не влезает в контекст модели: держим потолок.
-MAX_ENTITIES = 90
+MAX_ENTITIES = 45
 
 
 def entities_of(hass: HomeAssistant) -> list[Entity]:
