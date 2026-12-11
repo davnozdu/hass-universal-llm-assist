@@ -347,6 +347,11 @@ class LocalIntentHandler:
         )
         if not acted:
             return None
+        # Чтение датчика — не команда: подтверждать нечего и запоминать нечего.
+        # Иначе «какая температура в спальне» попадала в кэш как команда, а на
+        # следующий раз отвечала выученным (и неверным) прибором.
+        if all(item.name in READ_ONLY_ACTIONS for item in actions):
+            return self._result(user_input, text)
         if learn and self._learned is not None:
             if self._settings.confirm:
                 # Молчание считается «да»: подтверждение пишем сразу, а «нет» снимает его.
@@ -375,7 +380,10 @@ class LocalIntentHandler:
             text = f"{text} Верно?"
         return self._result(user_input, text)
 
-    CONTROLLABLE_DOMAINS = ("light", "switch", "fan", "media_player", "climate", "input_boolean")
+    # Чтение состояния: ничего не переключает, значит и подтверждать нечего.
+READ_ONLY_ACTIONS = ("get_device_status",)
+
+CONTROLLABLE_DOMAINS = ("light", "switch", "fan", "media_player", "climate", "input_boolean")
 
     def controllable_states(self) -> dict[str, dict[str, Any]]:
         """Снимок состояния приборов до облачной попытки: по нему видно, что она сделала."""
