@@ -66,7 +66,8 @@
           "fish_voice_preview": "Listen to a test phrase",
           "fish_browser_preview": "Listen to voice in browser",
           "local_voice": "Local voice (recognition and speech without the cloud)",
-          "local_fast": "Stage one: match the phrase without the model"
+          "local_fast": "Stage one: match the phrase without the model",
+          "local_model_enabled": "Stage two: the local model"
         },
         "description": "{provider_name} key saved: {llm_key_status}. Fish Audio key saved: {fish_key_status}. A check mark means the key is stored in Home Assistant."
       },
@@ -219,6 +220,13 @@
         "description": "Stage one recognises the device straight from the phrase — in milliseconds, without asking the model, and only when it is sure. When in doubt the phrase goes to the model. Turn it off if stage one starts mixing devices up: every phrase will then go to the model, which is 1–3 seconds slower. Now: {current}. On by default.",
         "data": {
           "local_intent_fast": "Match the phrase without the model"
+        }
+      },
+      "local_model_enabled": {
+        "title": "Stage two: the local model",
+        "description": "Stage two is the small model on this server; it is asked when stage one is not sure. Turn it off if the model starts misbehaving: its process is then not started at all and the phrase goes to the command cache or straight to the cloud. Now: {current}. On by default.",
+        "data": {
+          "local_intent_model_enabled": "Ask the local model"
         }
       }
     },

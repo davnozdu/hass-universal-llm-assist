@@ -43,6 +43,7 @@ from .const import (
     CONF_CONFIRM_WINDOW,
     CONF_LOCAL_CONFIRM,
     CONF_LOCAL_FAST,
+    CONF_LOCAL_MODEL_ENABLED,
     CONF_LOCAL_MODEL,
     CONF_LOCAL_TIMEOUT,
     LOCAL_MODEL_NAME,
@@ -345,6 +346,27 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
             description_placeholders={"current": str(current)},
         )
 
+    async def async_step_local_model_enabled(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Второй этап: маленькая локальная модель на NAS."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="", data={**self._settings, **user_input}
+            )
+        current = self._settings.get(CONF_LOCAL_MODEL_ENABLED, True)
+        return self.async_show_form(
+            step_id="local_model_enabled",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_LOCAL_MODEL_ENABLED, default=current
+                    ): BooleanSelector(),
+                }
+            ),
+            description_placeholders={"current": "включён" if current else "выключен"},
+        )
+
     async def async_step_local_fast(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -441,6 +463,7 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
                 "fish_voice_preview",
                 "fish_browser_preview",
                 "local_voice",
+                "local_model_enabled",
                 "local_fast",
                 "local_confirm",
                 "local_confirm_window",

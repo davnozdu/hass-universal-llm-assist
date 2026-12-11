@@ -27,6 +27,9 @@ CONF_LOCAL_BUDGET = "local_intent_budget"
 # второй движок (llama-server-vulkan) и передаётся в llama.cpp как -ngl.
 CONF_LOCAL_GPU = "local_gpu_layers"
 CONF_LOCAL_FAST = "local_intent_fast"
+# Второй этап — маленькая локальная модель. Выключенный этап не поднимает
+# llama-server вовсе: фраза идёт в кэш команд или сразу в облако.
+CONF_LOCAL_MODEL_ENABLED = "local_intent_model_enabled"
 # Явное подтверждение: после команды ассистент спрашивает «Верно?» и ждёт ответа.
 CONF_LOCAL_CONFIRM = "local_confirm_explicit"
 CONF_CONFIRM_WINDOW = "local_confirm_window"

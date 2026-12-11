@@ -58,6 +58,9 @@ from .intents import (
 
 LOGGER = logging.getLogger(__name__)
 
+# Чтение состояния: ничего не переключает, значит и подтверждать нечего.
+READ_ONLY_ACTIONS = ("get_device_status",)
+
 
 class LocalModelError(Exception):
     """The local model did not answer."""
@@ -70,6 +73,7 @@ class IntentSettings:
     model: str = "functiongemma-ha-ru"
     timeout: int = 10
     fast: bool = True
+    model_enabled: bool = True
     budget: float = 3.0
     confirm: bool = False
     confirm_window: float = 6.0
@@ -380,10 +384,7 @@ class LocalIntentHandler:
             text = f"{text} Верно?"
         return self._result(user_input, text)
 
-    # Чтение состояния: ничего не переключает, значит и подтверждать нечего.
-READ_ONLY_ACTIONS = ("get_device_status",)
-
-CONTROLLABLE_DOMAINS = ("light", "switch", "fan", "media_player", "climate", "input_boolean")
+    CONTROLLABLE_DOMAINS = ("light", "switch", "fan", "media_player", "climate", "input_boolean")
 
     def controllable_states(self) -> dict[str, dict[str, Any]]:
         """Снимок состояния приборов до облачной попытки: по нему видно, что она сделала."""
@@ -444,6 +445,9 @@ CONTROLLABLE_DOMAINS = ("light", "switch", "fan", "media_player", "climate", "in
 
     async def _async_model_actions(self, phrase: str, entities: list[Entity]) -> list[Action] | None:
         """Спросить локальную модель. None — она не ответила или это не команда дому."""
+        if not self._settings.model_enabled:
+            LOGGER.debug("второй этап выключен в настройках: %s", phrase)
+            return None
         if self._llama is None:
             return None
         if not has_signal(phrase, entities):

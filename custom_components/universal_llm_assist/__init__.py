@@ -17,6 +17,7 @@ from .const import (
     CONF_LEARNED_REVIEW,
     CONF_LOCAL_GPU,
     CONF_LOCAL_MODEL,
+    CONF_LOCAL_MODEL_ENABLED,
     CONF_LOCAL_TIMEOUT,
     CONF_PROVIDER,
     DOMAIN,
@@ -245,7 +246,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         state["learned_service"] = True
     settings = merged_settings(entry.data, entry.options)
-    if settings.get(CONF_PROVIDER) == LOCAL_PROVIDER:
+    # Второй этап выключен — не поднимаем llama-server вовсе: ни процессора, ни памяти.
+    if settings.get(CONF_PROVIDER) == LOCAL_PROVIDER and settings.get(
+        CONF_LOCAL_MODEL_ENABLED, True
+    ):
         state.setdefault("llama", {})
         entry.async_create_background_task(
             hass,
