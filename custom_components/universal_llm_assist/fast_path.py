@@ -160,6 +160,8 @@ def aliases(entity: Entity) -> list[str]:
             # Общие слова («лампа», «свет») не выделяют прибор: их отбрасываем.
             words.extend(word for word in extra if normalize(word) not in GENERIC)
     if entity.area:
+        # Комната как отдельное слово + домен: «кухня light». `explains` смотрит слова
+        # по отдельности, поэтому «в кухне» находится, а счёт не раздувается.
         words.append(f"{normalize(entity.area)} {entity.domain}")
     seen: list[str] = []
     for word in words:
@@ -233,6 +235,13 @@ def place_words(phrase: str) -> list[str]:
             if len(nxt) > 3 and nxt not in FILLER and nxt not in PLACE_STOP:
                 result.append(nxt)
     return result
+
+
+def area_hit(entity: Entity, token: str) -> bool:
+    """Комната из фразы — по полю area устройства (а не по имени/id)."""
+    if not entity.area or token in GENERIC:
+        return False
+    return word_hit(normalize(entity.area), {token})
 
 
 def explains(entity: Entity, token: str) -> bool:
@@ -363,6 +372,10 @@ def tie_candidates(
             if entity.domain in SOFT_PLACE_DOMAINS
             and explained_tokens(entity, words - set(places) - FILLER)
         ]
+        if not in_place:
+            # Дом с латинскими id и русскими комнатами: имя комнаты не попало ни в id,
+            # ни в имя. Тогда комната берётся из поля area — иначе фраза не решается.
+            in_place = [entity for entity in pool if all(area_hit(entity, place) for place in places)]
         if in_place:
             pool = in_place + [entity for entity in explicit if entity not in in_place]
         elif explicit:

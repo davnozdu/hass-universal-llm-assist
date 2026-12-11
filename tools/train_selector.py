@@ -44,7 +44,7 @@ _load("intents", "intents.py")
 selector_module = _load("selector", "selector.py")
 grams = selector_module.grams
 
-GRAM_RANGE = (2, 5)
+GRAM_RANGE = selector_module.GRAM_RANGE
 WEIGHT_CUTOFF = 1e-4
 
 
@@ -130,7 +130,8 @@ def main() -> None:
         if row:
             table[str(name)] = row
     payload = {
-        "version": 2,
+        "version": 3,
+        "kind": "logistic",
         "labels": [str(label) for label in model.classes_],
         "intercept": [round(float(value), 5) for value in model.intercept_],
         "grams": table,
@@ -138,6 +139,10 @@ def main() -> None:
         "p_min": 0.80,
         "margin": 0.10,
     }
+    entity_module = sys.modules["ula_sel.intents"]
+    payload["house"] = selector_module.house_hash(
+        [entity_module.Entity(**item) for item in json.load(open(args.entities, encoding="utf-8"))]
+    )
     Path(args.out).write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     size = Path(args.out).stat().st_size / 1024
     print(

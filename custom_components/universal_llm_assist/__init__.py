@@ -161,6 +161,35 @@ async def async_start_llama(
     return server
 
 
+async def _async_prepare_selector(hass: HomeAssistant) -> None:
+    """Обучить модель выбора устройства на устройствах этого дома (если нужно)."""
+    from .intent_agent import entities_of
+    from .selector import default_path, house_hash, reset, save, selector, train, use
+    from .synthetic import build
+
+    entities = entities_of(hass)
+    if not entities:
+        return
+    house = house_hash(entities)
+    known = {entity.entity_id for entity in entities}
+    path = default_path(hass.config.path())
+
+    def _prepare() -> None:
+        use(path, known)
+        if selector():  # модель этого дома уже есть
+            LOGGER.debug("модель выбора устройства: %s фраз, дом %s", len(entities), house)
+            return
+        pairs = build(entities)
+        if not pairs:
+            return
+        save(train(pairs), path, house)
+        reset()
+        use(path, known)
+        LOGGER.warning("Модель выбора устройства обучена на этом доме: %s фраз, %s устройств", len(pairs), len(entities))
+
+    await hass.async_add_executor_job(_prepare)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up the conversation agent."""
     state = hass.data.setdefault(DOMAIN, {})
@@ -194,11 +223,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             f"{DOMAIN} local intent warm-up",
         )
     if settings.get(CONF_LOCAL_ENABLED):
-        # Веса выбора устройства читаем сразу и в фоновом потоке: иначе первый же
-        # запрос читает JSON на 700 КБ прямо в событийном цикле.
-        from .selector import selector as load_selector
-
-        await hass.async_add_executor_job(load_selector)
+        # Модель выбора устройства тренируется на этом доме и лежит в .storage:
+        # чужих весов в поставке нет. Чтение и обучение — в фоновом потоке.
+        entry.async_create_background_task(
+            hass,
+            _async_prepare_selector(hass),
+            f"{DOMAIN} selector",
+        )
         runtime = LocalVoiceRuntime(hass, settings)
         state.setdefault("local", {})[entry.entry_id] = runtime
         # Models (first time) and the recognizer load in the background; the agent is ready at once.

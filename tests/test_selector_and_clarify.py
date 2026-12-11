@@ -24,6 +24,7 @@ def _load(name, filename):
 intent = _load("intents", "intents.py")
 selector_module = _load("selector", "selector.py")
 fast_path = _load("fast_path", "fast_path.py")
+synthetic_module = _load("synthetic", "synthetic.py")
 
 
 class ModelTest(unittest.TestCase):
@@ -37,15 +38,37 @@ class ModelTest(unittest.TestCase):
         intent.Entity("sensor.spalnia_temperature", "Спальня Температура", "Спальня", "sensor"),
     ]
 
+    def setUp(self):
+        """Модель обучается на этом же доме — как у любого нового пользователя."""
+        import tempfile
+
+        pairs = synthetic_module.build(self.HOUSE, per_entity=40)
+        self.assertTrue(pairs)
+        self._dir = tempfile.TemporaryDirectory()
+        path = Path(self._dir.name) / "selector.json"
+        selector_module.save(
+            selector_module.train(pairs), path, selector_module.house_hash(self.HOUSE)
+        )
+        selector_module.use(path, {item.entity_id for item in self.HOUSE})
+
+    def tearDown(self):
+        selector_module.use(None, None)
+        self._dir.cleanup()
+
     def test_model_is_loaded(self):
         model = selector_module.selector()
-        self.assertTrue(model, "файл data/selector.json не загрузился")
-        self.assertGreater(len(model.labels), 5)
+        self.assertTrue(model, "модель своего дома не загрузилась")
+        self.assertEqual(len(model.labels), len(self.HOUSE))
 
     def test_confident_choice(self):
         model = selector_module.selector()
         chosen = model.choose("проверь ночник в ванне", self.HOUSE)
         self.assertIsNotNone(chosen)
+        self.assertEqual(chosen.entity_id, "light.svet_vanna_nightlight")
+
+    def test_only_allowed_entities_are_considered(self):
+        model = selector_module.selector()
+        chosen = model.choose("проверь ночник в ванне", [self.HOUSE[0]])
         self.assertEqual(chosen.entity_id, "light.svet_vanna_nightlight")
 
     def test_small_gap_means_silence(self):
