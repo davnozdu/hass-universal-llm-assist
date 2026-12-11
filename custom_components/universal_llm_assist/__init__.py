@@ -1,14 +1,15 @@
 """Set up Universal LLM Assist."""
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, Platform
 import voluptuous as vol
 
-from homeassistant.core import HomeAssistant, HomeAssistantError, ServiceCall, callback
+from homeassistant.core import CoreState, HomeAssistant, HomeAssistantError, ServiceCall, callback
 from homeassistant.helpers.storage import Store
 
 import logging
 from pathlib import Path
+from typing import Any
 
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
@@ -167,8 +168,16 @@ async def _async_prepare_selector(hass: HomeAssistant) -> None:
     from .selector import default_path, house_hash, reset, save, selector, train, use
     from .synthetic import build
 
+    if hass.state is not CoreState.running:
+        # Реестр состояний заполняется после старта: иначе модель обучится на пустом доме.
+        async def _later(_event: Any) -> None:
+            await _async_prepare_selector(hass)
+
+        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _later)
+        return
+
     entities = entities_of(hass)
-    if not entities:
+    if len(entities) < 3:
         return
     house = house_hash(entities)
     known = {entity.entity_id for entity in entities}
@@ -176,16 +185,24 @@ async def _async_prepare_selector(hass: HomeAssistant) -> None:
 
     def _prepare() -> None:
         use(path, known)
-        if selector():  # модель этого дома уже есть
-            LOGGER.debug("модель выбора устройства: %s фраз, дом %s", len(entities), house)
-            return
+        model = selector()
+        if model:
+            # Своя модель (например, обученная на большом корпусе) остаётся. Свою же
+            # автосборку переучиваем, если дом успел вырасти.
+            if model.kind != "centroid" or model.devices >= 0.8 * len(entities):
+                LOGGER.debug("модель выбора устройства: %s устройств", model.devices)
+                return
         pairs = build(entities)
         if not pairs:
             return
-        save(train(pairs), path, house)
+        save({**train(pairs), "devices": len(entities)}, path, house)
         reset()
         use(path, known)
-        LOGGER.warning("Модель выбора устройства обучена на этом доме: %s фраз, %s устройств", len(pairs), len(entities))
+        LOGGER.warning(
+            "Модель выбора устройства обучена на этом доме: %s фраз, %s устройств",
+            len(pairs),
+            len(entities),
+        )
 
     await hass.async_add_executor_job(_prepare)
 

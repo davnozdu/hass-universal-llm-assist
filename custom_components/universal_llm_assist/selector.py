@@ -146,6 +146,7 @@ class Selector:
         self.min_score = MIN_SCORE
         self.margin = MARGIN
         self.p_min = 0.8
+        self.devices = 0
         if path is None:
             return
         try:
@@ -161,6 +162,7 @@ class Selector:
         self.weights = data.get("grams") or {}
         self.idf = data.get("idf") or {}
         self.kind = str(data.get("kind") or "centroid")
+        self.devices = int(data.get("devices") or 0)
         self.min_score = float(data.get("min_score", MIN_SCORE))
         self.p_min = float(data.get("p_min", 0.8))
         self.intercept = [float(value) for value in data.get("intercept") or []]
