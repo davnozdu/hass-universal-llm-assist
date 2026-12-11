@@ -143,10 +143,18 @@ class LocalIntentHandler:
             while len(store) > limit:
                 store.pop(min(store, key=lambda key: store[key][at]), None)
 
-    def _take_pending(self, conversation_id: str) -> tuple[list[str], list[tuple[str, dict[str, Any]]]] | None:
-        """Недоговорённое уточнение, если оно ещё свежее."""
+    def _take_pending(self, conversation_id: str | None) -> tuple[list[str], list[tuple[str, dict[str, Any]]]] | None:
+        """Недоговорённое уточнение, если оно ещё свежее.
+
+        Ключ — id разговора, но первый запрос Assist часто приходит без него (HA выдаёт
+        id только в ответе), и тогда ответ «второй» прилетает уже с другим ключом.
+        Поэтому единственное свежее уточнение считаем адресованным этому запросу:
+        его забирают сразу, так что «чужого» ожидания тут быть не может.
+        """
         self._prune()
         item = self._pending.pop(conversation_id, None)
+        if item is None and len(self._pending) == 1:
+            item = self._pending.pop(next(iter(self._pending)))
         if item is None:
             return None
         _, ids, actions = item
