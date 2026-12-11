@@ -486,14 +486,15 @@ class HouseNameTest(unittest.TestCase):
         return None if actions is None else [(a.name, a.arguments) for a in actions]
 
     def test_whole_room_light_covers_every_lamp(self):
-        # «Свет в зале» — это все светильники комнаты: включённый ночник иначе
-        # не выключался бы фразой «выключи свет в зале».
+        # «Свет в зале» — это потолочный свет; ночник и ambilight ждут в запасе
+        # и гасятся, только если основное уже погашено (см. RoomLightTest).
         calls = self.calls("выключи свет в зале")
         self.assertEqual(calls[0][0], "set_device_state")
-        ids = calls[0][1]["entity_ids"]
+        ids = calls[0][1].get("entity_ids") or [calls[0][1]["entity_id"]]
         self.assertEqual(calls[0][1]["service"], "turn_off")
         self.assertIn("light.yeelight_ceiling20", ids)
-        self.assertIn("light.svet_zal_nightlight", ids)
+        self.assertIn("light.svet_zal_nightlight", calls[0][1]["fallback_ids"])
+        self.assertNotIn("light.svet_zal_nightlight", ids)
         # «Зал» и «Увлажнитель Зал» светом не считаются.
         self.assertNotIn("light.zal", ids)
         self.assertNotIn("light.zal_2", ids)
@@ -554,3 +555,38 @@ class QuestionDoesNotSwitchTest(unittest.TestCase):
     def test_explicit_command_keeps_its_action(self):
         actions = [intent.Action("set_device_state", {"entity_id": "light.zal", "service": "turn_on"})]
         self.assertEqual(len(fast_path.drop_switch_on_question(actions, "включи свет и скажи температуру")), 1)
+
+
+class RoomLightTest(unittest.TestCase):
+    """«Выключи свет на кухне» — это свет, а не заодно ночник."""
+
+    HOUSE = [
+        intent.Entity("light.unknown", "Свет кухня", "кухня", "light"),
+        intent.Entity("light.svet_kukhnia_nightlight", "Свет кухня Ночник", "кухня", "light"),
+        intent.Entity("light.svet_zal", "Свет в зале", "зал", "light"),
+        intent.Entity("light.svet_zal_nightlight", "Свет в зале Ночник", "зал", "light"),
+        intent.Entity("light.unknown_ambilight", "Свет в зале Ambilight", "зал", "light"),
+    ]
+
+    def test_kitchen_light_does_not_touch_the_nightlight(self):
+        actions = fast_path.match("выключи свет на кухне", self.HOUSE)
+        self.assertEqual(len(actions), 1)
+        self.assertEqual(actions[0].arguments["entity_id"], "light.unknown")
+        self.assertEqual(actions[0].arguments["fallback_ids"], ["light.svet_kukhnia_nightlight"])
+
+    def test_turning_on_has_no_spare_list(self):
+        actions = fast_path.match("включи свет на кухне", self.HOUSE)
+        self.assertEqual(actions[0].arguments["entity_id"], "light.unknown")
+        self.assertNotIn("fallback_ids", actions[0].arguments)
+
+    def test_extra_lights_wait_in_reserve(self):
+        actions = fast_path.match("выключи свет в зале", self.HOUSE)
+        self.assertEqual(actions[0].arguments["entity_id"], "light.svet_zal")
+        self.assertEqual(
+            actions[0].arguments["fallback_ids"],
+            ["light.svet_zal_nightlight", "light.unknown_ambilight"],
+        )
+
+    def test_named_nightlight_goes_to_the_nightlight(self):
+        actions = fast_path.match("выключи ночник на кухне", self.HOUSE)
+        self.assertEqual(actions[0].arguments["entity_id"], "light.svet_kukhnia_nightlight")

@@ -538,22 +538,41 @@ def names_a_lamp(entity: Entity) -> bool:
     )
 
 
+def light_only_phrase(text: str) -> bool:
+    """Фраза просит только свет комнаты: ни другого прибора, ни отсрочки, ни «второго»."""
+    left = (
+        set(text.split())
+        - set(place_words(text))
+        - FILLER
+        - set(GENERIC)
+        - set(LIGHT_SYNONYMS)
+        - set(SWITCH_VERBS)
+        - set(ACTION_FORMS)
+        - {"в", "на", "и"}
+    )
+    left = {word for word in left if not word.isdigit()}
+    return not left
+
+
 def all_lights_in_place(
     phrase: str, entities: Sequence[Entity], place: str
-) -> list[str]:
-    """«Выключи свет в зале» — это все светильники комнаты, а не один самый похожий.
+) -> tuple[list[str], list[str]]:
+    """Светильники комнаты: основные и «добавочные» (ночник, ambilight, лента).
 
-    Раньше выбирался один прибор, и включённый ночник оставался гореть: на «выключи
-    свет» он не реагировал. Технику (увлажнитель, вентилятор) не трогаем.
+    «Выключи свет на кухне» — это потолочный свет, а не заодно ночник: добавочные
+    попадают в ответ только когда основных в комнате нет. Запасной список нужен
+    на случай, когда всё основное уже погашено, а добавочное горит: тогда человеку
+    именно его и надо выключить.
+    Технику (увлажнитель, вентилятор) не трогаем.
     """
     if not wants_light(phrase):
-        return []
+        return [], []
     words = set(normalize(phrase).split())
     specific = {"ночник", "ночники", "лента", "ленту", "ленты", "подсветка", "подсветку", "амбилайт"}
     if words & specific:
-        return []
-    targets = [
-        entity.entity_id
+        return [], []
+    lamps = [
+        entity
         for entity in entities
         if entity.domain == "light"
         and names_place(entity, place)
@@ -561,7 +580,11 @@ def all_lights_in_place(
         and "led_ring" not in entity.entity_id
         and names_a_lamp(entity)
     ]
-    return targets
+    main = [entity.entity_id for entity in lamps if not names_extra_light(entity)]
+    extra = [entity.entity_id for entity in lamps if names_extra_light(entity)]
+    if main:
+        return main, extra
+    return extra, []
 
 
 def steer_light(phrase: str, actions: list[Action], entities: Sequence[Entity]) -> list[Action]:
@@ -898,9 +921,9 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
     places = place_words(text)
     if len(places) == 1:
         places = places + implied_places(text, entities, places)
-    if len(places) == 1:
-        whole_room = all_lights_in_place(text, entities, places[0])
-        if len(whole_room) >= 2:
+    if len(places) == 1 and light_only_phrase(text):
+        whole_room, spare = all_lights_in_place(text, entities, places[0])
+        if whole_room:
             service = (
                 "turn_off"
                 if any(word in text for word in OFF_WORDS)
@@ -908,7 +931,15 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
                 if any(word in text for word in TOGGLE_WORDS)
                 else "turn_on"
             )
-            return [Action("set_device_state", {"entity_ids": whole_room, "service": service})]
+            arguments: dict[str, object] = (
+                {"entity_id": whole_room[0], "service": service}
+                if len(whole_room) == 1
+                else {"entity_ids": whole_room, "service": service}
+            )
+            if spare and service == "turn_off":
+                # Если основное уже погашено, гасим добавочное — ночник в комнате.
+                arguments["fallback_ids"] = spare
+            return [Action("set_device_state", arguments)]
 
     # Две комнаты в одной фразе: «включи свет в туалете и в ванной».
     # Каждая комната разбирается отдельно и тем же набором правил; если хоть одна

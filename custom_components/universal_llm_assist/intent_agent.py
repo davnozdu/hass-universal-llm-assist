@@ -676,11 +676,23 @@ class LocalIntentHandler:
             selected = [item for item in selected if item.domain in ("light", "switch")]
         return [item.entity_id for item in selected]
 
+    def _is_on(self, entity_id: str) -> bool:
+        """Горит ли светильник сейчас."""
+        state = self.hass.states.get(entity_id)
+        return state is not None and state.state not in ("off", "unavailable", "unknown", "")
+
     async def _state(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> str:
         service = arguments.get("service")
         targets = self._resolve(conversation_id, arguments, entities)
         if not targets:
             return "Не нашёл такой прибор."
+        # «Выключи свет»: если основные светильники комнаты уже погашены, а ночник
+        # или лента ещё горят — гасим их, иначе человек остаётся со светом.
+        spare = [item for item in arguments.get("fallback_ids") or [] if item not in targets]
+        if service == "turn_off" and spare and not any(self._is_on(item) for item in targets):
+            alive = [item for item in spare if self._is_on(item)]
+            if alive:
+                targets = alive
         delay = arguments.get("delay_min")
         domain_map = {item.entity_id: item.domain for item in entities}
 
