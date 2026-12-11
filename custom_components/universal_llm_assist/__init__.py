@@ -194,6 +194,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             f"{DOMAIN} local intent warm-up",
         )
     if settings.get(CONF_LOCAL_ENABLED):
+        # Веса выбора устройства читаем сразу и в фоновом потоке: иначе первый же
+        # запрос читает JSON на 700 КБ прямо в событийном цикле.
+        from .selector import selector as load_selector
+
+        await hass.async_add_executor_job(load_selector)
         runtime = LocalVoiceRuntime(hass, settings)
         state.setdefault("local", {})[entry.entry_id] = runtime
         # Models (first time) and the recognizer load in the background; the agent is ready at once.

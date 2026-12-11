@@ -132,14 +132,16 @@ class LocalIntentHandler:
 
     def _prune(self) -> None:
         now = self._now()
-        for store, ttl, limit in (
-            (self._last_entity, self.LAST_TTL, self.LAST_LIMIT),
-            (self._pending, self.PENDING_TTL, self.PENDING_LIMIT),
+        # Время лежит в разных местах кортежей: у «последнего прибора» вторым полем,
+        # у недоговорённого уточнения — первым. Один доступ на оба хранилища.
+        for store, ttl, limit, at in (
+            (self._last_entity, self.LAST_TTL, self.LAST_LIMIT, 1),
+            (self._pending, self.PENDING_TTL, self.PENDING_LIMIT, 0),
         ):
-            for key in [key for key, value in store.items() if now - value[0] > ttl]:
+            for key in [key for key, value in store.items() if now - value[at] > ttl]:
                 store.pop(key, None)
             while len(store) > limit:
-                store.pop(min(store, key=lambda key: store[key][0]), None)
+                store.pop(min(store, key=lambda key: store[key][at]), None)
 
     def _take_pending(self, conversation_id: str) -> tuple[list[str], list[tuple[str, dict[str, Any]]]] | None:
         """Недоговорённое уточнение, если оно ещё свежее."""
