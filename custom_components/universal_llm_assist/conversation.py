@@ -30,7 +30,8 @@ from .const import (
     DEFAULT_PROMPT,
     DOMAIN,
 )
-from .const import LOCAL_MODEL_NAME, LOCAL_PROVIDER, LOCAL_TIMEOUT
+from .const import CONF_LOCAL_BUDGET, LOCAL_BUDGET, LOCAL_MODEL_NAME, LOCAL_PROVIDER, LOCAL_TIMEOUT
+from .budget import clamp_budget
 from .intent_agent import IntentSettings, LocalIntentHandler
 from .settings import merged_settings
 from . import local_llama
@@ -112,6 +113,7 @@ class UniversalLLMConversation(
                     model=str(settings.get(CONF_LOCAL_MODEL, LOCAL_MODEL_NAME)),
                     timeout=int(settings.get(CONF_LOCAL_TIMEOUT, LOCAL_TIMEOUT)),
                     fast=bool(settings.get(CONF_LOCAL_FAST, True)),
+                    budget=clamp_budget(settings.get(CONF_LOCAL_BUDGET, LOCAL_BUDGET)),
                 ),
                 learned=await async_get_learned(self.hass),
                 on_learned=lambda: async_save_learned(self.hass),

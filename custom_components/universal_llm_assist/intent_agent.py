@@ -24,6 +24,7 @@ from homeassistant.helpers import intent as intent_helper
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_call_later
 
+from .budget import Deadline
 from .fast_path import match as fast_match
 from .intents import (
     COVER_SERVICES,
@@ -57,6 +58,7 @@ class IntentSettings:
     model: str = "functiongemma-ha-ru"
     timeout: int = 10
     fast: bool = True
+    budget: float = 8.0
 
 
 class LocalModelClient:
@@ -66,7 +68,9 @@ class LocalModelClient:
         self._session = async_get_clientsession(hass)
         self._settings = settings
 
-    async def async_chat(self, url: str, system: str, user: str) -> dict[str, Any]:
+    async def async_chat(
+        self, url: str, system: str, user: str, timeout: float | None = None
+    ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": self._settings.model,
             "messages": [
@@ -80,7 +84,7 @@ class LocalModelClient:
             "stream": False,
         }
         try:
-            async with asyncio.timeout(self._settings.timeout):
+            async with asyncio.timeout(timeout or self._settings.timeout):
                 response = await self._session.post(f"{url}/v1/chat/completions", json=payload)
                 body = await response.json(content_type=None)
         except (TimeoutError, aiohttp.ClientError) as err:
@@ -136,12 +140,22 @@ class LocalIntentHandler:
 
         if self._llama is None:
             return None
+        deadline = Deadline(self._settings.budget)
         try:
             url = await self._llama.ensure()
-            message = await self._client.async_chat(url, system_prompt(entities), user_input.text)
-        except LocalModelError as err:
-            LOGGER.warning("%s", err)
+            async with asyncio.timeout(deadline.remaining()):
+                message = await self._client.async_chat(
+                    url, system_prompt(entities), user_input.text, timeout=deadline.remaining()
+                )
+        except (LocalModelError, TimeoutError) as err:
+            LOGGER.warning(
+                "модель не уложилась в бюджет %.1f с (потрачено %.1f с): %s",
+                deadline.seconds,
+                deadline.elapsed(),
+                err or "таймаут",
+            )
             return None
+        LOGGER.debug("модель ответила за %.1f с (бюджет %.1f)", deadline.elapsed(), deadline.seconds)
 
         actions = [self._action_from_tool_call(call) for call in (message.get("tool_calls") or [])]
         actions = [action for action in actions if action is not None]

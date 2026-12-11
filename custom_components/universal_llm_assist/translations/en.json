@@ -184,6 +184,13 @@
         "data_description": {
           "local_cloud_fallback_entry": "Simple commands and everything the local model understands stay on this machine. When the local model is not sure, the request goes to the cloud agent you pick here as the last resort."
         }
+      },
+      "local_budget": {
+        "title": "Answer budget, seconds",
+        "description": "How long to wait for the model on one phrase. Rules and learned commands answer instantly and are not affected. On a slow server the model takes 10–20 s — raise to 20–30; on a fast one keep 4–6 so the answer does not lag.",
+        "data": {
+          "local_intent_budget": "Budget, s"
+        }
       }
     },
     "error": {

@@ -29,6 +29,8 @@ from homeassistant.helpers.selector import (
 from .client import fetch_models
 from .const import (
     CONF_LEARNED_REVIEW,
+    CONF_LOCAL_BUDGET,
+    LOCAL_BUDGET,
     LEARNED_REVIEW_DAILY,
     LEARNED_REVIEW_OFF,
     LEARNED_REVIEW_MONTHLY,
@@ -315,6 +317,29 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
             ),
         )
 
+    async def async_step_local_budget(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Сколько секунд ассистент ждёт модель, прежде чем сказать «не понял»."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="", data={**self._settings, **user_input}
+            )
+        current = self._settings.get(CONF_LOCAL_BUDGET, LOCAL_BUDGET)
+        return self.async_show_form(
+            step_id="local_budget",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_LOCAL_BUDGET, default=current): NumberSelector(
+                        NumberSelectorConfig(
+                            min=2, max=60, step=1, mode=NumberSelectorMode.BOX, unit_of_measurement="с"
+                        )
+                    )
+                }
+            ),
+            description_placeholders={"current": str(current)},
+        )
+
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -328,6 +353,7 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
                 "fish_browser_preview",
                 "local_voice",
                 "local_escalation",
+                "local_budget",
                 "learned_review",
             ],
             description_placeholders={

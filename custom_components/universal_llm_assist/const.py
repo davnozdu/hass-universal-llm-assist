@@ -22,6 +22,7 @@ CONF_FISH_TOP_P = "fish_top_p"
 CONF_FISH_EMOTION = "fish_emotion"
 CONF_LOCAL_MODEL = "local_intent_model"
 CONF_LOCAL_TIMEOUT = "local_intent_timeout"
+CONF_LOCAL_BUDGET = "local_intent_budget"
 CONF_LOCAL_FAST = "local_intent_fast"
 CONF_LEARNED_REVIEW = "learned_review"
 LEARNED_REVIEW_OFF = "off"
@@ -61,4 +62,6 @@ DEFAULT_PROMPT = (
 LOCAL_PROVIDER = "local"
 LOCAL_MODEL_NAME = "functiongemma-ha-ru"
 LOCAL_TIMEOUT = 10
+# Сколько секунд ждём модель на одну фразу. Настройка: слабый сервер — больше.
+LOCAL_BUDGET = 8.0
 LOCAL_CONTEXT = 2048
