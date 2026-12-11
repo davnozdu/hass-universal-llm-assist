@@ -208,6 +208,10 @@ class StateSpeechTest(unittest.TestCase):
         )
         self.assertEqual(intent.state_speech(state), "Спальня Влажность: сейчас нет данных.")
 
+    def test_unavailable_light(self):
+        state = self._State("light.spalnia", "unavailable", {"friendly_name": "Свет спальня"})
+        self.assertEqual(intent.state_speech(state), "Свет спальня: сейчас недоступно.")
+
     def test_normal_sensor(self):
         state = self._State("sensor.zal_temperature", "21.5", {"unit_of_measurement": "°C"})
         self.assertEqual(intent.state_speech(state), "sensor.zal_temperature: 21,5 °C")

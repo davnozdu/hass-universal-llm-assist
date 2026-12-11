@@ -329,10 +329,10 @@ def state_speech(state: Any) -> str:
     domain = state.domain
     unit = state.attributes.get("unit_of_measurement") or "" if state.attributes else ""
     if str(state.state).lower() in NO_DATA:
-        # Датчик отвалился: честно говорим об этом, а не читаем «unavailable %».
-        return f"{name}: сейчас нет данных."
-    if str(state.state).lower() == "off" and domain == "sensor":
-        return f"{name}: выключен."
+        # Устройство отвалилось: честно говорим об этом, а не читаем «unavailable %».
+        if domain == "sensor":
+            return f"{name}: сейчас нет данных."
+        return f"{name}: сейчас недоступно."
     if domain == "sensor":
         value = state.state.replace(".", ",")
         return f"{name}: {value} {unit}".strip()
