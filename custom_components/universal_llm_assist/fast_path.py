@@ -538,6 +538,17 @@ def names_a_lamp(entity: Entity) -> bool:
     )
 
 
+def pick_fallback(
+    targets: list[str], spare: list[str], is_on, service: str | None
+) -> list[str]:
+    """Что гасить, если «свет» в комнате уже погашен, а ночник ещё горит."""
+    if service != "turn_off":
+        return []
+    if any(is_on(item) for item in targets):
+        return []
+    return [item for item in spare if item not in targets and is_on(item)]
+
+
 def light_only_phrase(text: str) -> bool:
     """Фраза просит только свет комнаты: ни другого прибора, ни отсрочки, ни «второго»."""
     left = (

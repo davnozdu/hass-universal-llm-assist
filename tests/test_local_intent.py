@@ -590,3 +590,28 @@ class RoomLightTest(unittest.TestCase):
     def test_named_nightlight_goes_to_the_nightlight(self):
         actions = fast_path.match("выключи ночник на кухне", self.HOUSE)
         self.assertEqual(actions[0].arguments["entity_id"], "light.svet_kukhnia_nightlight")
+
+
+class SpareLightTest(unittest.TestCase):
+    """Ночник гасится фразой «выключи свет», только если основное уже погашено."""
+
+    def test_main_light_on_keeps_spare_alone(self):
+        on = {"light.svet_zal"}
+        self.assertEqual(
+            fast_path.pick_fallback(["light.svet_zal"], ["light.svet_zal_nightlight"], on.__contains__, "turn_off"),
+            [],
+        )
+
+    def test_dark_main_light_gives_way_to_nightlight(self):
+        on = {"light.svet_zal_nightlight"}
+        self.assertEqual(
+            fast_path.pick_fallback(["light.svet_zal"], ["light.svet_zal_nightlight"], on.__contains__, "turn_off"),
+            ["light.svet_zal_nightlight"],
+        )
+
+    def test_turning_on_never_touches_the_spare(self):
+        on: set[str] = set()
+        self.assertEqual(
+            fast_path.pick_fallback(["light.svet_zal"], ["light.svet_zal_nightlight"], on.__contains__, "turn_on"),
+            [],
+        )

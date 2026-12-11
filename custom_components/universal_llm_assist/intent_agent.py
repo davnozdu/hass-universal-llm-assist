@@ -37,6 +37,7 @@ from .confirm import (
 )
 from .fast_path import (
     drop_mass,
+    pick_fallback,
     drop_switch_on_question,
     steer_light,
     has_action_verb,
@@ -688,11 +689,11 @@ class LocalIntentHandler:
             return "Не нашёл такой прибор."
         # «Выключи свет»: если основные светильники комнаты уже погашены, а ночник
         # или лента ещё горят — гасим их, иначе человек остаётся со светом.
-        spare = [item for item in arguments.get("fallback_ids") or [] if item not in targets]
-        if service == "turn_off" and spare and not any(self._is_on(item) for item in targets):
-            alive = [item for item in spare if self._is_on(item)]
-            if alive:
-                targets = alive
+        spare = pick_fallback(
+            targets, arguments.get("fallback_ids") or [], self._is_on, service
+        )
+        if spare:
+            targets = spare
         delay = arguments.get("delay_min")
         domain_map = {item.entity_id: item.domain for item in entities}
 
