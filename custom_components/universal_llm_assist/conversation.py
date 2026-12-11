@@ -167,6 +167,9 @@ class UniversalLLMConversation(
             result = await self._async_cloud(user_input, chat_log, escalation)
             await handler.async_note_escalation(user_input, before, result)
             return result
+        # Облачная запись отвечает сама: без этой ветки обработчик возвращал None,
+        # и HTTP-API разговора падал с 500 вместо ответа.
+        return await self._async_cloud(user_input, chat_log, settings)
 
 
     async def _async_cloud(

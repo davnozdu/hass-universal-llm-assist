@@ -313,10 +313,15 @@ class LocalIntentHandler:
             if not resolved:
                 return None
             return await self._async_run_actions(user_input, resolved, entities, phrase, short=True)
-        # Отвечать на вопрос можно только «да» (молчание) или «нет». Прочие фразы
-        # в это окно отбрасываются: команда уже записана как верная.
-        LOGGER.debug("ответ на «верно?»: %s", user_input.text)
-        return self._result(user_input, "Хорошо, записал.")
+        if is_affirmation(user_input.text):
+            LOGGER.debug("ответ на «верно?»: %s", user_input.text)
+            return self._result(user_input, "Хорошо, записал.")
+        # Всё прочее — новая просьба, а не ответ на вопрос. Команда уже записана
+        # как верная (молчание — да), поэтому глушить следующую фразу нельзя:
+        # иначе после каждой команды терялась следующая.
+        LOGGER.debug("окно «верно?» закрыто другой фразой: %s", user_input.text)
+        return None
+
 
     async def _async_run_actions(
         self,
