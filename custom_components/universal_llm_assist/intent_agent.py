@@ -129,7 +129,8 @@ class LocalIntentHandler:
             known = self._learned.lookup(user_input.text, [item.entity_id for item in entities])
             if known:
                 LOGGER.debug("learned rule: %s", user_input.text)
-                text, acted = await self._async_execute(user_input.conversation_id, known, entities)
+                actions = [Action(name, dict(arguments)) for name, arguments in known]
+                text, acted = await self._async_execute(user_input.conversation_id, actions, entities)
                 if acted:
                     return self._result(user_input, text)
 
