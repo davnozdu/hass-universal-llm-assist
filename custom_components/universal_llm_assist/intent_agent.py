@@ -28,7 +28,7 @@ from homeassistant.helpers.event import async_call_later
 from .budget import Deadline
 from .fast_path import choose as fast_choose
 from .confirm import is_affirmation, is_negation, rollback_calls, snapshot_states
-from .fast_path import drop_mass, has_signal, match as fast_match
+from .fast_path import drop_mass, drop_switch_on_question, has_signal, match as fast_match
 from .intents import (
     COVER_SERVICES,
     DOMAINS,
@@ -455,6 +455,8 @@ class LocalIntentHandler:
         actions = [action for action in actions if action is not None]
         if not actions:
             actions = parse_calls(str(message.get("content") or ""))
+        # Вопрос «какая температура на кухне» модель закрывала включением трёх ламп.
+        actions = drop_switch_on_question(actions, phrase)
         return drop_mass(actions, phrase) or None
 
     async def async_dry_run(self, phrase: str, entities: list[Entity]) -> list[Action] | None:
