@@ -30,6 +30,8 @@ from .client import fetch_models
 from .const import (
     CONF_LEARNED_REVIEW,
     CONF_LOCAL_BUDGET,
+    CONF_LOCAL_GPU,
+    LOCAL_GPU_LAYERS,
     LOCAL_BUDGET,
     LEARNED_REVIEW_DAILY,
     LEARNED_REVIEW_OFF,
@@ -317,6 +319,29 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
             ),
         )
 
+    async def async_step_local_gpu(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Сколько слоёв модели отдать видеокарте: 0 — только процессор."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="", data={**self._settings, **user_input}
+            )
+        current = self._settings.get(CONF_LOCAL_GPU, LOCAL_GPU_LAYERS)
+        return self.async_show_form(
+            step_id="local_gpu",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_LOCAL_GPU, default=current): NumberSelector(
+                        NumberSelectorConfig(
+                            min=0, max=99, step=1, mode=NumberSelectorMode.BOX
+                        )
+                    )
+                }
+            ),
+            description_placeholders={"current": str(current)},
+        )
+
     async def async_step_local_budget(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -354,6 +379,7 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
                 "local_voice",
                 "local_escalation",
                 "local_budget",
+                "local_gpu",
                 "learned_review",
             ],
             description_placeholders={

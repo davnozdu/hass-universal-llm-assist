@@ -191,6 +191,13 @@
         "data": {
           "local_intent_budget": "Budget, s"
         }
+      },
+      "local_gpu": {
+        "title": "GPU for the model",
+        "description": "How many model layers to offload to the GPU. 0 — CPU only (default). Try 99 for the whole model. Requires llama-server-vulkan in /config/local_voice.",
+        "data": {
+          "local_gpu_layers": "GPU layers"
+        }
       }
     },
     "error": {
@@ -216,6 +223,9 @@
       "data_description": {
         "learned_review": "off — never, daily — once a day, weekly — once a week"
       }
+    },
+    "menu": {
+      "local_gpu": "GPU (Vulkan)"
     }
   },
   "selector": {

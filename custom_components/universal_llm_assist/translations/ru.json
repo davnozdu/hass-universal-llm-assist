@@ -191,6 +191,13 @@
         "data": {
           "local_intent_budget": "Бюджет, с"
         }
+      },
+      "local_gpu": {
+        "title": "Видеокарта для модели",
+        "description": "Сколько слоёв модели отдать видеокарте. 0 — только процессор (по умолчанию). Начните с 99 — весь модель на GPU. Нужна сборка llama-server-vulkan в /config/local_voice.",
+        "data": {
+          "local_gpu_layers": "Слоёв на видеокарту"
+        }
       }
     },
     "error": {
@@ -216,6 +223,9 @@
       "data_description": {
         "learned_review": "off — никогда, daily — раз в сутки, weekly — раз в неделю"
       }
+    },
+    "menu": {
+      "local_gpu": "Видеокарта (Vulkan)"
     }
   },
   "selector": {

@@ -15,6 +15,9 @@ from pathlib import Path
 LOGGER = logging.getLogger(__name__)
 
 BIN_DIR = Path(__file__).parent / "bin"
+# Второй движок и драйвер живут вне каталога плагина: обновление плагина
+# распаковывает его целиком и стёрло бы их.
+EXTRA_DIRS = (Path("/config/local_voice"),)
 ARCHES = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}
 ASR_START_TIMEOUT = 60
 ASR_TIMEOUT = 120
@@ -30,8 +33,9 @@ def optional_binary(name: str, machine: str | None = None) -> Path | None:
     arch = ARCHES.get((machine or platform.machine()).lower())
     if arch is None:
         return None
-    path = BIN_DIR / arch / name
-    if not path.is_file():
+    candidates = [BIN_DIR / arch / name, *(directory / name for directory in EXTRA_DIRS)]
+    path = next((item for item in candidates if item.is_file()), None)
+    if path is None:
         return None
     if not os.access(path, os.X_OK):
         path.chmod(0o755)
@@ -45,11 +49,15 @@ def vulkan_env(machine: str | None = None) -> dict[str, str]:
     driver travels with the integration. Without it the binary silently stays on CPU.
     """
     arch = ARCHES.get((machine or platform.machine()).lower()) or "x86_64"
-    directory = BIN_DIR / arch / "vulkan"
-    icd = directory / "intel_icd.x86_64.json"
-    if not icd.is_file():
-        return {}
-    return {"VK_ICD_FILENAMES": str(icd), "VK_DRIVER_FILES": str(icd)}
+    for base in (BIN_DIR / arch / "vulkan", *(directory / "vulkan" for directory in EXTRA_DIRS)):
+        icd = base / "intel_icd.x86_64.json"
+        if icd.is_file():
+            return {
+                "VK_ICD_FILENAMES": str(icd),
+                "VK_DRIVER_FILES": str(icd),
+                "LD_LIBRARY_PATH": str(base),
+            }
+    return {}
 
 
 def binary_path(name: str, machine: str | None = None) -> Path:
