@@ -201,7 +201,7 @@
       },
       "local_confirm": {
         "title": "Command confirmation",
-        "description": "After each command the assistant asks “Right?”. If you say “no”, the action is rolled back and the phrase goes down the chain — model, then cloud. Silence counts as confirmation; three confirmations put the phrase into the cache.",
+        "description": "Answer “Right?” with “yes” or “no” only (“yes, correct” / “no, wrong” also work). Any other phrase during that moment is discarded; silence counts as “yes”. After each command the assistant asks “Right?”. If you say “no”, the action is rolled back and the phrase goes down the chain — model, then cloud. Silence counts as confirmation; three confirmations put the phrase into the cache.",
         "data": {
           "local_confirm_explicit": "Ask “right?”"
         }

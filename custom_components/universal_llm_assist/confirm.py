@@ -9,43 +9,48 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-NEGATIONS = (
-    "нет",
-    "не то",
-    "не так",
-    "неправильно",
-    "неверно",
-    "не надо",
-    "не это",
-    "отмена",
-    "отмени",
-    "стоп",
+AFFIRM_WORDS = frozenset({"да", "ага", "угу", "верно", "правильно", "точно", "хорошо", "окей", "ок"})
+NEGATION_WORDS = frozenset(
+    {"нет", "не", "то", "так", "это", "неправильно", "неверно", "отмена", "отмени", "стоп", "неверный"}
 )
+# Слова-связки, которые ничего не значат: «да, всё верно» = «да».
+FILLERS = frozenset({"все", "это", "так", "оно", "та", "же", "ну", "пожалуйста", "спасибо"})
 
 
-AFFIRMATIONS = ("да", "ага", "верно", "правильно", "точно", "хорошо", "окей")
+def _words(text: str) -> list[str]:
+    cleaned = (
+        str(text or "")
+        .lower()
+        .replace("ё", "е")
+        .replace(",", " ")
+        .replace(".", " ")
+        .replace("!", " ")
+        .replace("?", " ")
+    )
+    return [word for word in cleaned.split() if word]
 
 
 def is_affirmation(text: str) -> bool:
-    """Короткое «да» в ответ на «верно?»."""
-    lowered = " ".join(str(text or "").lower().replace("ё", "е").split())
-    lowered = lowered.strip(" .,!?…—-")
-    if not lowered:
+    """«Да», «да, правильно», «верно» — ответ на «Верно?».
+
+    Допускаются только эти формы: любая другая фраза — не ответ на вопрос.
+    """
+    words = [word for word in _words(text) if word not in FILLERS]
+    if not words:
         return False
-    # Короткие слова — только целиком («да», но не «да нет»), длинные — можно с хвостом.
-    return any(
-        lowered == item or (len(item) >= 5 and lowered.startswith(item + " "))
-        for item in AFFIRMATIONS
-    )
+    if words[0] not in AFFIRM_WORDS:
+        return False
+    return all(word in AFFIRM_WORDS or word in FILLERS for word in words[1:])
 
 
 def is_negation(text: str) -> bool:
-    """«Нет», «не то», «отмени» — команда выполнилась неправильно."""
-    lowered = " ".join(str(text or "").lower().replace("ё", "е").split())
-    lowered = lowered.strip(" .,!?…—-")
-    if not lowered:
+    """«Нет», «нет, неправильно», «не то» — команда выполнилась неверно."""
+    words = [word for word in _words(text) if word not in FILLERS]
+    if not words:
         return False
-    return any(lowered == item or lowered.startswith(item + " ") for item in NEGATIONS)
+    if words[0] not in NEGATION_WORDS:
+        return False
+    return all(word in NEGATION_WORDS or word in FILLERS for word in words[1:])
 
 
 def snapshot_states(hass: Any, actions: Sequence[Any]) -> list[dict[str, Any]]:

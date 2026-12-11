@@ -45,6 +45,8 @@ class LearnedCommandsPanel extends HTMLElement {
         .empty { padding:24px; text-align:center; opacity:.6; }
       </style>
       <h1>Выученные команды</h1>
+      <p class="muted">На вопрос «Верно?» отвечайте только «да» или «нет»; молчание считается «да»,
+        а любая другая фраза в этот момент отбрасывается.</p>
       <div class="bar">
         <input id="q" type="search" placeholder="Поиск: фраза, прибор, вызов…" />
         <select id="status">

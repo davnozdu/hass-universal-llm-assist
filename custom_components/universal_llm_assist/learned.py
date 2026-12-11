@@ -221,6 +221,17 @@ class LearnedRules:
             return "active"
         return status
 
+    def unconfirm(self, phrase: str) -> str | None:
+        """Сказали «нет»: снять одно подтверждение (его записали заранее, как «молчание»)."""
+        rule = self._rules.get(phrase_key(phrase))
+        if rule is None:
+            return None
+        rule["count"] = max(0, int(rule.get("count", 1)) - 1)
+        if rule["status"] == "active" and rule["count"] < THRESHOLD:
+            rule["status"] = "watching"
+        self.dirty = True
+        return str(rule["status"])
+
     def clear(self) -> int:
         """Сбросить всё выученное и начать с чистого листа."""
         count = len(self._rules)

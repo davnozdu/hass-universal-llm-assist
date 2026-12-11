@@ -31,22 +31,29 @@ learned_module = _load("learned", "learned.py")
 
 class NegationTest(unittest.TestCase):
     def test_plain_negations(self):
-        for phrase in ("нет", "Нет.", "не то", "не так", "неправильно", "неверно", "отмена", "отмени", "стоп"):
+        for phrase in (
+            "нет", "Нет.", "не то", "не так", "неправильно", "неверно", "отмена", "отмени",
+            "стоп", "нет, неправильно", "Нет, не то!",
+        ):
             self.assertTrue(agent.is_negation(phrase), phrase)
 
-    def test_commands_are_not_negations(self):
-        for phrase in ("да", "включи свет", "включи нет", "", "не", "нетто"):
+    def test_single_words_are_not_negations(self):
+        for phrase in ("да", "включи свет", "включи нет", "", "нетто"):
             self.assertFalse(agent.is_negation(phrase), phrase)
 
 
 class AffirmationTest(unittest.TestCase):
     def test_plain_affirmations(self):
-        for phrase in ("да", "Да.", "верно", "правильно", "ага", "точно"):
+        for phrase in ("да", "Да.", "верно", "правильно", "ага", "точно", "да, правильно", "да всё верно"):
             self.assertTrue(agent.is_affirmation(phrase), phrase)
 
     def test_commands_are_not_affirmations(self):
-        for phrase in ("включи свет", "да нет наверное", "", "также включи свет"):
+        for phrase in ("включи свет", "да нет наверное", "", "также включи свет", "давай свет"):
             self.assertFalse(agent.is_affirmation(phrase), phrase)
+
+    def test_commands_are_not_negations(self):
+        for phrase in ("нет света в зале", "включи свет", "неправильный ответ модели"):
+            self.assertFalse(agent.is_negation(phrase), phrase)
 
 
 class RollbackTest(unittest.TestCase):

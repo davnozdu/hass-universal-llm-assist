@@ -304,26 +304,19 @@ class LocalIntentHandler:
         phrase, actions, snapshot = remembered
         if is_negation(user_input.text):
             LOGGER.warning("откат: «%s» сделано неверно", phrase)
+            if self._learned is not None:
+                self._learned.unconfirm(phrase)
+                if self._on_learned is not None:
+                    await self._on_learned()
             await self._async_rollback(snapshot)
             resolved = await self._async_model_actions(phrase, entities)
             if not resolved:
                 return None
             return await self._async_run(user_input, resolved, entities, phrase, short=True)
-        if self._learned is not None:
-            status = self._learned.confirm(
-                phrase, list(actions), [item.entity_id for item in entities]
-            )
-            if status == "active":
-                LOGGER.warning("Подтверждено трижды, команда в кэше: «%s»", phrase)
-                if self._on_learned is not None:
-                    await self._on_learned()
-            elif status in ("pending", "watching"):
-                if self._on_learned is not None:
-                    await self._on_learned()
-        if is_affirmation(user_input.text):
-            # Голое «да» — это ответ на вопрос, а не новая команда: дальше не идём.
-            return self._result(user_input, "Запомнил.")
-        return None
+        # Отвечать на вопрос можно только «да» (молчание) или «нет». Прочие фразы
+        # в это окно отбрасываются: команда уже записана как верная.
+        LOGGER.debug("ответ на «верно?»: %s", user_input.text)
+        return self._result(user_input, "Хорошо, записал.")
 
     async def _async_run(
         self,
@@ -344,7 +337,14 @@ class LocalIntentHandler:
             return None
         if learn and self._learned is not None:
             if self._settings.confirm:
-                # Выполнение — ещё не повод учить: сначала спросим «верно?».
+                # Молчание считается «да»: подтверждение пишем сразу, а «нет» снимает его.
+                status = self._learned.confirm(
+                    phrase, pairs, [item.entity_id for item in entities]
+                )
+                if status == "active":
+                    LOGGER.warning("Три подтверждения — команда в кэше: «%s»", phrase)
+                if status and self._on_learned is not None:
+                    await self._on_learned()
                 self._remember_confirm(user_input.conversation_id or "", phrase, pairs, snapshot)
             else:
                 status = self._learned.record(
