@@ -292,7 +292,18 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
 
     # Вопрос о состоянии
     if any(word in text for word in STATUS_WORDS) or any(
-        word in text for word in ("какая температура", "какая влажность", "сколько градусов")
+        word in text
+        for word in (
+            "какая температура",
+            "какая влажность",
+            "сколько градусов",
+            "влажно",
+            "влажность",
+            "сыро",
+            "температура",
+            "жарко ли",
+            "холодно ли",
+        )
     ):
         wants_light = any(word in text for word in ("свет", "лампа", "лампы", "лампоч", "люстра", "освещение"))
         if not wants_light:

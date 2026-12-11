@@ -25,6 +25,63 @@ THRESHOLD = 3
 MAX_RULES = 500
 
 
+# Слова, по которым видно, о каком доме идёт речь. Если фраза говорит про свет,
+# а модель отвечает про датчик — это ошибка модели, и учить её нельзя.
+DOMAIN_WORDS = {
+    "light": ("свет", "ламп", "люстр", "освещ", "лент", "ночник"),
+    "media_player": ("телевизор", "телик", "тв", "колонк", "музык", "приставк", "плеер"),
+    "switch": ("розетк", "чайник", "котел", "обогрев", "вентилятор"),
+    "cover": ("штор", "жалюзи", "занавес"),
+    "climate": ("кондиционер", "климат", "теплый пол"),
+    "script": ("сценарий", "скрипт"),
+    "scene": ("сцена", "сцену"),
+    "sensor": ("влажн", "температур", "градус", "датчик", "co2", "углекисл"),
+}
+SENSOR_KINDS = {
+    "humidity": ("влажн", "humid"),
+    "temperature": ("температур", "градус", "temp"),
+    "carbon_dioxide": ("углекисл", "co2", "со2", "carbon"),
+}
+
+
+def looks_plausible(phrase: str, actions: Iterable[Sequence[Any]], known: Iterable[str]) -> bool:
+    """Похоже ли, что вызов вообще про эту фразу.
+
+    Повтор три раза подряд ничего не доказывает: модель может трижды одинаково ошибиться.
+    Поэтому сверяем домен из фразы с доменом прибора в вызове, а для датчиков — ещё и тип.
+    """
+    text = phrase_key(phrase)
+    wanted = {
+        domain
+        for domain, words in DOMAIN_WORDS.items()
+        if any(word in text for word in words)
+    }
+    if not wanted:
+        return True
+    ids = dict.fromkeys(known)
+    for _, arguments in actions:
+        entity_id = arguments.get("entity_id") or arguments.get("script_id") or arguments.get("scene_id")
+        if not entity_id or entity_id in ("all", "last"):
+            continue
+        domain = str(entity_id).split(".")[0]
+        if domain in wanted:
+            if domain != "sensor":
+                return True
+            kinds = {
+                kind
+                for kind, words in SENSOR_KINDS.items()
+                if any(word in text for word in words)
+            }
+            if not kinds:
+                return True
+            haystack = str(entity_id).lower()
+            if any(kind in haystack for kind in kinds):
+                return True
+            continue
+        return False
+    return True
+
+
 def phrase_key(text: str) -> str:
     """Одинаковые по смыслу фразы должны совпадать: регистр, ё, пунктуация, пробелы."""
     cleaned = text.lower().replace("ё", "е")
@@ -71,6 +128,8 @@ class LearnedRules:
         if not actions:
             return None
         if not self._entities_ok(actions, known_entities):
+            return None
+        if not looks_plausible(phrase, actions, known_entities):
             return None
         key = phrase_key(phrase)
         if len(key.split()) < 2:

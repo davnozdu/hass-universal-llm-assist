@@ -116,3 +116,41 @@ def test_replace_fixes_a_wrong_rule():
     assert rules.rules()[0]["status"] == "pending"
     rules.approve("включи свет в зале")
     assert rules.lookup("включи свет в зале", ENTITIES) == better
+
+
+LIGHT = ["light.zal", "sensor.spalnia_humidity", "light.tasmota", "sensor.zal_temperature"]
+WRONG = [("get_device_status", {"entity_id": "light.tasmota"})]
+RIGHT = [("get_device_status", {"entity_id": "sensor.spalnia_humidity"})]
+
+
+def test_implausible_answer_is_not_learned():
+    """«влажно ли в спальне» → лента в спальне: модель ошиблась, учить нельзя."""
+    rules = learned.LearnedRules()
+    for _ in range(learned.THRESHOLD + 2):
+        assert rules.record("влажно ли сейчас в спальне", WRONG, LIGHT) is None
+    assert rules.rules() == []
+
+
+def test_matching_sensor_is_learned():
+    rules = learned.LearnedRules()
+    status = None
+    for _ in range(learned.THRESHOLD):
+        status = rules.record("сыро ли сейчас в спальне", RIGHT, LIGHT)
+    assert status == "active"
+    assert rules.lookup("сыро ли сейчас в спальне", LIGHT) == RIGHT
+
+
+def test_light_phrase_wants_light():
+    rules = learned.LearnedRules()
+    light_on = [("set_device_state", {"entity_id": "light.zal", "service": "turn_on"})]
+    sensor = [("get_device_status", {"entity_id": "sensor.zal_temperature"})]
+    for _ in range(learned.THRESHOLD):
+        rules.record("включи свет в зале", light_on, LIGHT)
+    assert rules.rules()[0]["status"] == "pending"
+    assert rules.record("включи свет в зале", sensor, LIGHT) is None
+
+
+def test_temperature_phrase_rejects_light():
+    rules = learned.LearnedRules()
+    for _ in range(learned.THRESHOLD):
+        assert rules.record("какая температура в зале", WRONG, LIGHT) is None
