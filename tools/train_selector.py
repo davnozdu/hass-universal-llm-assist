@@ -1,8 +1,12 @@
 """Обучение вероятностного выбора устройства для первого шага.
 
-Корпус: фраза -> вызов (имя функции + entity_id). Модель — наивный байес по корням
-слов: log P(устройство | слова) = log P(устройство) + sum log P(слово | устройство).
-Веса выгружаются плоским JSON: в рантайме чистая арифметика, без зависимостей.
+Корпус: фраза -> вызов (имя функции + entity_id). Модель — логистическая регрессия по
+символьным n-граммам: переживает опечатки и падежи, и даёт калиброванную уверенность,
+по которой можно отказаться от ответа вместо угадывания.
+
+Веса выгружаются в `data/selector.json`: в рантайме только сложение разреженных весов,
+никаких зависимостей. Скрипт сам сверяет рантайм с sklearn и печатает пороги
+уверенности, посчитанные на отложенной части корпуса.
 
 Запуск: python3 tools/train_selector.py --corpus train_ru_gen.jsonl \
         --entities entities.json --out custom_components/universal_llm_assist/data/selector.json
@@ -13,13 +17,14 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
-import math
 import random
 import re
 import sys
 import types
-from collections import Counter, defaultdict
 from pathlib import Path
+
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression
 
 ROOT = Path(__file__).resolve().parents[1] / "custom_components/universal_llm_assist"
 sys.modules.setdefault("ula_sel", types.ModuleType("ula_sel"))
@@ -35,9 +40,13 @@ def _load(name: str, filename: str):
     return module
 
 
-_intents = _load("intents", "intents.py")
-_selector = _load("selector", "selector.py")
-features = _selector.features
+_load("intents", "intents.py")
+selector_module = _load("selector", "selector.py")
+grams = selector_module.grams
+
+GRAM_RANGE = (2, 5)
+WEIGHT_CUTOFF = 1e-4
+
 
 def parse_call(content: str) -> tuple[str, dict] | None:
     body = re.sub(r"<[^>]+>", "", str(content or "")).strip()
@@ -58,7 +67,11 @@ def load_corpus(path: str) -> list[tuple[str, str]]:
             messages = record["messages"]
             phrase = next((m["content"] for m in messages if m["role"] == "user"), None)
             call = next(
-                (m["content"] for m in messages if m["role"] == "assistant" and "<start_function_call>" in str(m.get("content"))),
+                (
+                    m["content"]
+                    for m in messages
+                    if m["role"] == "assistant" and "<start_function_call>" in str(m.get("content"))
+                ),
                 None,
             )
             parsed = parse_call(call) if call else None
@@ -79,6 +92,7 @@ def main() -> None:
     parser.add_argument("--out", required=True)
     parser.add_argument("--holdout", type=float, default=0.1)
     parser.add_argument("--seed", type=int, default=777)
+    parser.add_argument("--c", type=float, default=8.0)
     args = parser.parse_args()
 
     known = {item["entity_id"] for item in json.load(open(args.entities, encoding="utf-8"))}
@@ -87,77 +101,86 @@ def main() -> None:
     cut = int(len(rows) * args.holdout)
     holdout, train = rows[:cut], rows[cut:]
 
-    labels = sorted({target for _, target in train})
-    index_of = {label: position for position, label in enumerate(labels)}
-    label_counts = Counter(target for _, target in train)
-    token_counts: dict[str, Counter] = defaultdict(Counter)
-    token_totals: Counter = Counter()
+    vectorizer = TfidfVectorizer(
+        analyzer="char_wb",
+        ngram_range=GRAM_RANGE,
+        min_df=2,
+        sublinear_tf=True,
+        lowercase=True,
+    )
+    matrix = vectorizer.fit_transform([phrase for phrase, _ in train])
+    model = LogisticRegression(max_iter=2000, C=args.c, n_jobs=-1)
+    model.fit(matrix, [target for _, target in train])
 
-    for phrase, target in train:
-        position = index_of[target]
-        for token in set(features(phrase)):
-            token_counts[token][position] += 1
-            token_totals[position] += 1
+    # Наши n-граммы обязаны совпадать с теми, на которых учили.
+    analyzer = vectorizer.build_analyzer()
+    mismatch = sum(1 for phrase, _ in train[:200] if sorted(analyzer(phrase)) != sorted(grams(phrase)))
+    if mismatch:
+        print(f"ВНИМАНИЕ: n-граммы расходятся на {mismatch} из 200 фраз")
 
-    vocabulary = len(token_counts)
-    total = sum(label_counts.values())
-    document_totals = sum(token_totals.values()) or 1
-    # Вклад слова — насколько оно поднимает устройство над средним: log P(слово|устройство)
-    # минус log P(слово вообще). Слова, которые модель не объясняет, не добавляют ничего,
-    # и выбор решает тот прибор, который объясняет больше слов фразы.
+    features = vectorizer.get_feature_names_out()
     table: dict[str, list[list[float]]] = {}
-    for token, counts in token_counts.items():
-        common = math.log((sum(counts.values()) + 1) / (document_totals + vocabulary + 1))
-        table[token] = [
-            [
-                position,
-                round(
-                    math.log((counts[position] + 1) / (token_totals[position] + vocabulary + 1)) - common,
-                    4,
-                ),
-            ]
-            for position in counts
+    for position, name in enumerate(features):
+        column = model.coef_[:, position]
+        row = [
+            [int(index), round(float(weight), 5)]
+            for index, weight in enumerate(column)
+            if abs(float(weight)) >= WEIGHT_CUTOFF
         ]
-    model = {
-        "version": 1,
-        "labels": labels,
-        "prior": [round(math.log(label_counts[label] / total), 4) for label in labels],
-        "tokens": table,
+        if row:
+            table[str(name)] = row
+    payload = {
+        "version": 2,
+        "labels": [str(label) for label in model.classes_],
+        "intercept": [round(float(value), 5) for value in model.intercept_],
+        "grams": table,
+        "idf": {str(features[index]): round(float(vectorizer.idf_[index]), 5) for index in range(len(features))},
+        "p_min": 0.80,
+        "margin": 0.10,
     }
-    with open(args.out, "w", encoding="utf-8") as handle:
-        json.dump(model, handle, ensure_ascii=False, separators=(",", ":"))
-    print(f"фраз: {len(rows)}, меток: {len(labels)}, слов: {vocabulary}, holdout: {len(holdout)}")
+    Path(args.out).write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    size = Path(args.out).stat().st_size / 1024
+    print(
+        f"фраз: {len(rows)}, меток: {len(payload['labels'])}, n-грамм: {len(features)} "
+        f"(с весами {len(table)}), файл {size:.0f} КБ, holdout {len(holdout)}"
+    )
 
-    # --- проверка на отложенной части -------------------------------------
-    def rank(phrase: str) -> list[tuple[float, str]]:
-        scores = list(model["prior"])
-        for token in set(features(phrase)):
-            row = table.get(token)
-            if row is None:
-                continue
-            for position, weight in row:
-                scores[position] += weight
-        order = sorted(((score, labels[pos]) for pos, score in enumerate(scores)), reverse=True)
-        return order[:3]
+    # --- выгрузка обязана считать то же, что sklearn -------------------
+    runtime = selector_module.Selector(args.out)
+    worst = 0.0
+    for phrase, _ in holdout[:200]:
+        expected = model.predict_proba(vectorizer.transform([phrase]))[0]
+        mine = runtime.probabilities(phrase)
+        for index, label in enumerate(model.classes_):
+            worst = max(worst, abs(mine.get(str(label), 0.0) - float(expected[index])))
+    print(f"расхождение с sklearn: {worst:.2e}")
 
-    for threshold in (0.0, 0.5, 1.0, 1.5, 2.0, 3.0):
-        good = wrong = skipped = 0
-        for phrase, target in holdout:
-            top = rank(phrase)
-            if len(top) < 2 or top[0][0] - top[1][0] < threshold:
-                skipped += 1
+    # --- пороги уверенности на отложенной части ------------------------
+    labels_known = set(payload["labels"])
+    for p_min in (0.55, 0.60, 0.65, 0.70, 0.75, 0.80):
+        for margin in (0.05, 0.10, 0.20):
+            good = wrong = 0
+            for phrase, target in holdout:
+                if target not in labels_known:
+                    continue
+                order = runtime.rank(phrase)
+                if not order or order[0][0] < p_min:
+                    continue
+                if len(order) > 1 and order[0][0] - order[1][0] < margin:
+                    continue
+                if order[0][1] == target:
+                    good += 1
+                else:
+                    wrong += 1
+            decided = good + wrong
+            if not decided:
                 continue
-            if top[0][1] == target:
-                good += 1
-            else:
-                wrong += 1
-        decided = good + wrong
-        share = decided / len(holdout) * 100 if holdout else 0
-        precision = good / decided * 100 if decided else 0
-        print(
-            f"  порог {threshold:3.1f}: решает {share:5.1f}% фраз, точность {precision:5.1f}%, "
-            f"ошибок {wrong}, молчит {skipped}"
-        )
+            precision = good / decided * 100
+            if precision >= 99.0:
+                print(
+                    f"  p_min {p_min:.2f}, margin {margin:.2f}: решает {decided / len(holdout) * 100:5.1f}%, "
+                    f"точность {precision:5.2f}%, ошибок {wrong}"
+                )
 
 
 if __name__ == "__main__":

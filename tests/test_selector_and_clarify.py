@@ -49,9 +49,29 @@ class ModelTest(unittest.TestCase):
         self.assertEqual(chosen.entity_id, "light.svet_vanna_nightlight")
 
     def test_small_gap_means_silence(self):
-        """«включи свет в зале» не различает два светильника — модель обязана промолчать."""
-        model = selector_module.selector()
-        self.assertIsNone(model.choose("включи свет в зале", self.HOUSE))
+        """Два равновероятных устройства — отказ, а не монетка."""
+        import json
+        import tempfile
+
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
+            json.dump(
+                {
+                    "labels": ["light.a", "light.b"],
+                    "intercept": [0.0, 0.0],
+                    "grams": {"а ": [[0, 1.0], [1, 1.0]]},
+                    "idf": {"а ": 1.0},
+                    "p_min": 0.80,
+                    "margin": 0.10,
+                },
+                handle,
+            )
+            path = handle.name
+        model = selector_module.Selector(path)
+        house = [
+            intent.Entity("light.a", "Свет", "", "light"),
+            intent.Entity("light.b", "Свет", "", "light"),
+        ]
+        self.assertIsNone(model.choose("свет а", house))
 
     def test_only_allowed_entities_are_considered(self):
         model = selector_module.selector()

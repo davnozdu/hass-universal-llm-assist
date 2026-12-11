@@ -224,6 +224,12 @@ def explains(entity: Entity, token: str) -> bool:
     return any(word_hit(word, {token}) for word in aliases(entity))
 
 
+def device_tokens(phrase: str, entities: Sequence[Entity]) -> set[str]:
+    """Слова фразы, которые называют прибор: без места, служебных и общих слов."""
+    words = set(phrase.split()) - set(place_words(phrase)) - FILLER - GENERIC
+    return {word for word in words if any(explains(entity, word) for entity in entities)}
+
+
 def explained_tokens(entity: Entity, words: set[str]) -> set[str]:
     """Какие слова фразы это устройство объясняет своим названием."""
     return {word for word in words if explains(entity, word)}
@@ -320,6 +326,18 @@ def tie_candidates(
         elif explicit:
             pool = explicit
         else:
+            return None, []
+
+    # Слово фразы живёт в другом домене («телевизор» среди ламп): этот пул не тот,
+    # решать по нему нельзя — пусть попробует общий проход или модель.
+    if places or domain is not None:
+        outside = {
+            word
+            for word in words - set(places) - FILLER - GENERIC
+            if any(explains(entity, word) for entity in entities)
+            and not any(explains(entity, word) for entity in pool)
+        }
+        if outside:
             return None, []
 
     candidates = [(score(entity, phrase), entity) for entity in pool]
@@ -551,6 +569,13 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
         service = "turn_on"
     if service is None:
         return None
+
+    # «выключи свет» без комнаты и без имени прибора — это весь дом, как в HA.
+    if "свет" in text and not place_words(text) and not device_tokens(text, entities):
+        arguments = {"entity_id": "all", "area": "дом", "domain": "light", "service": service}
+        if delay:
+            arguments["delay_min"] = delay
+        return [Action("set_device_state", arguments)]
 
     # «выключи свет в зале» -> сначала ищем свет, потом что угодно
     domain = "light" if "свет" in text else None
