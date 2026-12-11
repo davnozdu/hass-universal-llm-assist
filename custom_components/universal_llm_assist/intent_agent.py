@@ -769,7 +769,10 @@ class LocalIntentHandler:
         await self.hass.services.async_call(
             "script", "turn_on", {ATTR_ENTITY_ID: script_id}, blocking=True
         )
-        return "Запустил сценарий."
+        # Канал надо назвать: «Запустил сценарий» ничего не говорит о том, что включилось.
+        state = self.hass.states.get(script_id)
+        name = (state.attributes.get("friendly_name") if state is not None else None) or ""
+        return f"Включил {name}." if name else "Запустил сценарий."
 
     async def _scene(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> str:
         scene_id = arguments.get("scene_id", "")
