@@ -256,13 +256,22 @@ class ShortReplyTest(unittest.TestCase):
             intent.SHORT_REPLY,
         )
 
-    def test_missing_sensor_does_not_hit_a_lamp(self):
-        """Просили температуру на кухне, датчика нет — про лампу «Lenta Temperature» не отвечаем."""
+    def test_missing_sensor_in_room_is_a_refusal(self):
+        """На кухне датчика нет — не отвечаем температурой системы NAS и не лампой."""
         entities = [
-            intent.Entity("light.lenta1_temperature", "Lenta1 Temperature", "кухня", "light"),
-            intent.Entity("sensor.spalnia_temperature", "температура в спальне", "спальня", "sensor"),
+            intent.Entity("sensor.nas702ac4_temperature", "NAS702AC4 Температура системы", "", "sensor"),
+            intent.Entity("light.lenta1_temperature", "Lenta1 Temperature", "", "light"),
+            intent.Entity("sensor.spalnia_temperature", "Спальня Температура", "Спальня", "sensor"),
         ]
         self.assertIsNone(fast_path.match("какая температура на кухне", entities))
+
+    def test_sensor_from_the_named_room(self):
+        entities = [
+            intent.Entity("sensor.nas702ac4_temperature", "NAS702AC4 Температура системы", "", "sensor"),
+            intent.Entity("sensor.zal_temperature", "Зал Температура", "Гостиная", "sensor"),
+        ]
+        actions = fast_path.match("какая температура в гостиной", entities)
+        self.assertEqual(actions[0].arguments["entity_id"], "sensor.zal_temperature")
 
     def test_status_keeps_the_reading(self):
         self.assertEqual(

@@ -19,6 +19,7 @@ from homeassistant.components import conversation
 from homeassistant.const import ATTR_ENTITY_ID
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import intent as intent_helper
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -483,6 +484,7 @@ def entities_of(hass: HomeAssistant) -> list[Entity]:
     Every enabled device of the house goes in: no curated list, no per-domain quota.
     """
     areas = ar.async_get(hass)
+    devices = dr.async_get(hass)
     registry = er.async_get(hass)
     result: list[Entity] = []
     for state in hass.states.async_all(DOMAINS):
@@ -495,6 +497,11 @@ def entities_of(hass: HomeAssistant) -> list[Entity]:
         if entry is not None and entry.disabled_by is not None:
             continue
         area_id = entry.area_id if entry is not None else None
+        if area_id is None and entry is not None and entry.device_id is not None:
+            # У большинства устройств комната задана на устройстве, а не на сущности:
+            # без этого «какая температура на кухне» не знает, что кухня — кухня.
+            device = devices.async_get(entry.device_id)
+            area_id = device.area_id if device is not None else None
         area = areas.async_get_area(area_id) if area_id else None
         area_name = area.name if area is not None else None
         registry_name = entry.name if entry is not None else None

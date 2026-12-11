@@ -214,40 +214,51 @@ def room_hit(area: str, text: str) -> bool:
     return len(root) >= 3 and root in text
 
 
+PLACE_PREPS = (" в ", " во ", " на ")
+
+
+def mentions_place(text: str) -> bool:
+    """Фраза называет место: «на кухне», «в спальне»."""
+    padded = f" {text} "
+    return any(prep in padded for prep in PLACE_PREPS)
+
+
 def sensor_kinds(text: str) -> list[str]:
     """О каких измерениях спрашивают: температура, влажность, углекислый газ."""
     return [kind for kind, words in SENSOR_KIND_WORDS.items() if any(word in text for word in words)]
 
 
 def pick_sensor(text: str, entities: Sequence[Entity]) -> Entity | None:
-    """Датчик под вопрос: «какая влажность в спальне» не должен попадать в датчик дыма."""
+    """Датчик под вопрос: «какая влажность в спальне» не должен попадать в датчик дыма.
+
+    Комната из фразы — жёсткое условие. Если в названной комнате нужного измерения нет,
+    честнее промолчать, чем ответить про температуру системы на NAS или увлажнитель.
+    """
     wanted = sensor_kinds(text)
-    # Если фраза называет комнату, датчик должен быть именно там: иначе на
-    # «какая температура на кухне» отвечала спальня.
     rooms = {entity.area for entity in entities if entity.area and room_hit(entity.area, text)}
+    candidates = [
+        entity
+        for entity in entities
+        if entity.domain == "sensor"
+        and (not wanted or any(kind in f"{entity.entity_id} {entity.name}".lower() for kind in wanted))
+    ]
+    if rooms:
+        in_room = [entity for entity in candidates if entity.area in rooms]
+        if not in_room:
+            return None
+        candidates = in_room
+    elif mentions_place(text) and any(entity.area for entity in candidates):
+        # Фраза называет место, но такой комнаты в доме нет: отвечать датчиком
+        # без комнаты (температура системы NAS) — это выдумка.
+        return None
     best = None
     best_score = 0
-    for entity in entities:
-        if entity.domain != "sensor":
-            continue
-        if rooms and entity.area not in rooms:
-            continue
-        haystack = f"{entity.entity_id} {entity.name}".lower()
-        if wanted and not any(kind in haystack for kind in wanted):
-            continue
+    for entity in candidates:
         current = score(entity, text)
         if current > best_score:
             best, best_score = entity, current
-    if best is None and wanted:
-        # Фраза называет комнату — значит датчик должен быть именно там. Иначе
-        # «какая температура на кухне» отвечало бы спальней (или лампой).
-        for entity in entities:
-            haystack = f"{entity.entity_id} {entity.name}".lower()
-            if entity.domain != "sensor" or not any(kind in haystack for kind in wanted):
-                continue
-            if rooms and entity.area not in rooms:
-                continue
-            return entity
+    if best is None and candidates:
+        return candidates[0]
     return best
 
 
