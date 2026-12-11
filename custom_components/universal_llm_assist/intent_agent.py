@@ -771,8 +771,9 @@ class LocalIntentHandler:
         script_id = arguments.get("script_id", "")
         if not script_id.startswith("script."):
             return "Не нашёл сценарий."
+        # Не blocking: сценарий с паузами держал бы ответ, и Assist крутил бы кольцо.
         await self.hass.services.async_call(
-            "script", "turn_on", {ATTR_ENTITY_ID: script_id}, blocking=True
+            "script", "turn_on", {ATTR_ENTITY_ID: script_id}, blocking=False
         )
         # Канал надо назвать: «Запустил сценарий» ничего не говорит о том, что включилось.
         state = self.hass.states.get(script_id)

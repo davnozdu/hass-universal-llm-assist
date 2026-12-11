@@ -859,7 +859,12 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
     if scripts:
         named = {
             word
-            for word in set(text.split()) - set(place_words(text)) - FILLER - set(GENERIC) - set(ACTION_FORMS)
+            for word in set(text.split())
+            - set(place_words(text))
+            - FILLER
+            - set(GENERIC)
+            - set(ACTION_FORMS)
+            - set(SCRIPT_VERBS)
             if len(word) >= 3 and not word.isdigit()
         }
         covering = [entity for entity in scripts if named and explained_tokens(entity, named) >= named]
@@ -875,11 +880,34 @@ def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
             by_number = [entity for entity in covering if all(item in entity.name for item in digits)]
             if len(by_number) == 1:
                 covering = by_number
-        if any(verb in text for verb in SCRIPT_VERBS):
-            script = covering[0] if covering else pick(text, entities, "script")
-            if script is not None:
-                return [Action("run_script", {"script_id": script.entity_id})]
-        elif len(covering) == 1:
+        # Сценарий не должен спорить с прибором: «включи ленту в зале» — это лента,
+        # а не сценарий «Выключить ленты». И обратный глагол в названии сценария
+        # не наш: на «включи» нельзя запускать «Выключить ...».
+        wants_off = any(word in text for word in OFF_WORDS)
+        wants_on = any(word in text for word in ON_WORDS)
+
+        def verb_fits(entity: Entity) -> bool:
+            name = normalize(entity.name)
+            if wants_off and any(word in name for word in ON_WORDS):
+                return False
+            return not (wants_on and any(word in name for word in OFF_WORDS))
+
+        covering = [entity for entity in covering if verb_fits(entity)]
+        # Прибор, который объясняет те же слова и стоит в той же комнате, сильнее сценария.
+        device_twin = [
+            entity
+            for entity in entities
+            if entity.domain not in ("script", "scene")
+            and entity.domain in CONTROLLABLE
+            and named
+            and explained_tokens(entity, named) >= named
+            and (not places or all(names_place(entity, place) for place in places))
+        ]
+        if device_twin:
+            covering = []
+        if any(verb in text for verb in SCRIPT_VERBS) and covering:
+            return [Action("run_script", {"script_id": covering[0].entity_id})]
+        if not device_twin and len(covering) == 1:
             return [Action("run_script", {"script_id": covering[0].entity_id})]
 
     # Яркость: «яркость 30», «ярче», «тусклее на 20»
