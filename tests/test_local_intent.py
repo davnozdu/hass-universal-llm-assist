@@ -441,9 +441,13 @@ class QuestionDoesNotSwitchTest(unittest.TestCase):
         actions = [intent.Action("set_device_state", {"entity_id": "light.zal", "service": "turn_on"})]
         self.assertEqual(fast_path.drop_switch_on_question(actions, "какая температура на кухне"), [])
 
-    def test_status_read_survives(self):
+    def test_sensor_read_survives(self):
         actions = [intent.Action("get_device_status", {"entity_id": "sensor.zal_temperature"})]
         self.assertEqual(len(fast_path.drop_switch_on_question(actions, "какая температура в зале")), 1)
+
+    def test_zone_status_is_not_an_answer_about_temperature(self):
+        actions = [intent.Action("get_device_status", {"entity_id": "all"})]
+        self.assertEqual(fast_path.drop_switch_on_question(actions, "какая температура на кухне"), [])
 
     def test_explicit_command_keeps_its_action(self):
         actions = [intent.Action("set_device_state", {"entity_id": "light.zal", "service": "turn_on"})]

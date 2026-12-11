@@ -692,15 +692,22 @@ def has_action_verb(phrase: str) -> bool:
 
 
 def drop_switch_on_question(actions: Sequence[Action], phrase: str) -> list[Action]:
-    """Вопрос про измерение ничего не включает.
+    """Вопрос про измерение ничего не включает и не перечисляет «что горит».
 
-    Модель на 270M отвечала на «какая температура на кухне» массовым turn_on
-    (Зал, Увлажнитель Зал, Свет кухня Ночник). Вопрос без глагола действия
-    оставляет только чтение состояния.
+    Модель на 270M на «какая температура на кухне» отвечала то массовым turn_on,
+    то статусом зоны («Включено: Зал, Увлажнитель Зал, Свет кухня Ночник»).
+    Вопрос без глагола действия оставляет только чтение датчика.
     """
     if not sensor_kinds(phrase) or has_action_verb(phrase):
         return list(actions)
-    return [action for action in actions if action.name == "get_device_status"]
+    kept: list[Action] = []
+    for action in actions:
+        if action.name != "get_device_status":
+            continue
+        target = str(action.arguments.get("entity_id") or "")
+        if target.startswith("sensor."):
+            kept.append(action)
+    return kept
 
 
 
