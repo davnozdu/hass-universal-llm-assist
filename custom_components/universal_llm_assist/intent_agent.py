@@ -267,6 +267,11 @@ class LocalIntentHandler:
 
         phrase = user_input.text
         fast = fast_match(phrase, entities) if self._settings.fast else None
+        LOGGER.debug(
+            "шаблон: «%s» -> %s",
+            phrase,
+            [(item.name, item.arguments.get("entity_id")) for item in fast] if fast else None,
+        )
         if fast and fast[0].name == "clarify":
             arguments = fast[0].arguments
             ids = [str(item) for item in arguments.get("candidates") or []]
@@ -489,6 +494,11 @@ class LocalIntentHandler:
         """Тот же разбор фразы, но без выполнения: нужен проверке выученных правил."""
         fast = fast_match(phrase, entities) if self._settings.fast else None
         if fast:
+            LOGGER.debug(
+                "шаблон (второй вход): «%s» -> %s",
+                phrase,
+                [(item.name, item.arguments.get("entity_id")) for item in fast],
+            )
             return fast
         if self._llama is None:
             return None
