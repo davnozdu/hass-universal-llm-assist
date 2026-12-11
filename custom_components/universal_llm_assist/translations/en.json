@@ -65,7 +65,8 @@
           "fish_voice_search": "Find Fish Audio voice by language",
           "fish_voice_preview": "Listen to a test phrase",
           "fish_browser_preview": "Listen to voice in browser",
-          "local_voice": "Local voice (recognition and speech without the cloud)"
+          "local_voice": "Local voice (recognition and speech without the cloud)",
+          "local_fast": "Stage one: match the phrase without the model"
         },
         "description": "{provider_name} key saved: {llm_key_status}. Fish Audio key saved: {fish_key_status}. A check mark means the key is stored in Home Assistant."
       },
@@ -211,6 +212,13 @@
         "description": "Window in which “no” is treated as the answer to “right?”.",
         "data": {
           "local_confirm_window": "Wait, s"
+        }
+      },
+      "local_fast": {
+        "title": "Stage one: match the phrase without the model",
+        "description": "Stage one recognises the device straight from the phrase — in milliseconds, without asking the model, and only when it is sure. When in doubt the phrase goes to the model. Turn it off if stage one starts mixing devices up: every phrase will then go to the model, which is 1–3 seconds slower. Now: {current}. On by default.",
+        "data": {
+          "local_intent_fast": "Match the phrase without the model"
         }
       }
     },
