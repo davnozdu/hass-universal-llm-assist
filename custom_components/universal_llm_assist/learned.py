@@ -1,0 +1,158 @@
+"""Самообучение быстрых команд.
+
+Если одна и та же фраза снова и снова уходит в модель (локальную или облачную) и модель
+каждый раз отвечает одинаковым вызовом, который успешно выполняется, фраза попадает
+в список кандидатов. Дальше решает осторожность:
+
+* чтение состояния (get_device_status) включается само — ошибиться нечем;
+* всё, что меняет дом (свет, шторы, сценарии), ждёт подтверждения человеком:
+  сервис `universal_llm_assist.learned` с действием `approve`.
+
+Пока правило не подтверждено, оно не влияет ни на что. Правило, которое ссылается
+на исчезнувшую сущность, не применяется — фраза уходит в модель как раньше.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any, Iterable, Sequence
+
+# Действия, которые ничего не меняют в доме: их можно выучить без спроса.
+READ_ONLY = frozenset({"get_device_status"})
+# Сколько раз фраза должна повториться, чтобы стать кандидатом.
+THRESHOLD = 3
+# Потолок, чтобы файл не рос бесконечно.
+MAX_RULES = 500
+
+
+def phrase_key(text: str) -> str:
+    """Одинаковые по смыслу фразы должны совпадать: регистр, ё, пунктуация, пробелы."""
+    cleaned = text.lower().replace("ё", "е")
+    for mark in ".,!?;:—–-«»\"'()":
+        cleaned = cleaned.replace(mark, " ")
+    return " ".join(cleaned.split())
+
+
+def actions_key(actions: Iterable[Sequence[Any]]) -> str:
+    """Устойчивый отпечаток набора вызовов, чтобы сравнивать ответы модели."""
+    parts: list[str] = []
+    for item in actions:
+        name, arguments = item[0], item[1]
+        args = ",".join(f"{key}={arguments[key]!r}" for key in sorted(arguments))
+        parts.append(f"{name}({args})")
+    return " | ".join(parts)
+
+
+class LearnedRules:
+    """Хранилище выученных фраз. Без Home Assistant: чистые данные и правила."""
+
+    def __init__(self, data: dict[str, Any] | None = None) -> None:
+        self._rules: dict[str, dict[str, Any]] = dict(data or {})
+        self.dirty = False
+
+    # --- данные -------------------------------------------------------
+    def as_dict(self) -> dict[str, Any]:
+        return self._rules
+
+    def rules(self, status: str | None = None) -> list[dict[str, Any]]:
+        items = list(self._rules.values())
+        if status is not None:
+            items = [item for item in items if item["status"] == status]
+        return sorted(items, key=lambda item: (-item["count"], item["phrase"]))
+
+    # --- обучение -----------------------------------------------------
+    def record(
+        self,
+        phrase: str,
+        actions: Sequence[Sequence[Any]],
+        known_entities: Iterable[str],
+    ) -> str | None:
+        """Запомнить удачный вызов модели. Возвращает статус правила, если что-то изменилось."""
+        if not actions:
+            return None
+        if not self._entities_ok(actions, known_entities):
+            return None
+        key = phrase_key(phrase)
+        if len(key.split()) < 2:
+            return None
+        signature = actions_key(actions)
+        rule = self._rules.get(key)
+        now = time.time()
+        if rule is None:
+            rule = {
+                "phrase": phrase,
+                "actions": [[item[0], dict(item[1])] for item in actions],
+                "signature": signature,
+                "count": 1,
+                "status": "watching",
+                "first_seen": now,
+                "last_seen": now,
+            }
+            self._rules[key] = rule
+            self._trim()
+            self.dirty = True
+            return "watching"
+        rule["last_seen"] = now
+        if rule["signature"] != signature:
+            # Модель отвечает по-разному — учить нечему, счётчик начинается заново.
+            rule["actions"] = [[item[0], dict(item[1])] for item in actions]
+            rule["signature"] = signature
+            rule["count"] = 1
+            rule["status"] = "watching"
+            self.dirty = True
+            return "watching"
+        rule["count"] += 1
+        if rule["count"] >= THRESHOLD and rule["status"] == "watching":
+            read_only = all(item[0] in READ_ONLY for item in rule["actions"])
+            rule["status"] = "active" if read_only else "pending"
+            self.dirty = True
+            return rule["status"]
+        return None
+
+    def approve(self, phrase: str) -> bool:
+        key = phrase_key(phrase)
+        rule = self._rules.get(key)
+        if rule is None:
+            return False
+        rule["status"] = "active"
+        self.dirty = True
+        return True
+
+    def forget(self, phrase: str) -> bool:
+        key = phrase_key(phrase)
+        if key not in self._rules:
+            return False
+        del self._rules[key]
+        self.dirty = True
+        return True
+
+    # --- применение ---------------------------------------------------
+    def lookup(self, phrase: str, known_entities: Iterable[str]) -> list[tuple[str, dict]] | None:
+        """Готовые вызовы, если фраза выучена и правило безопасно применить."""
+        rule = self._rules.get(phrase_key(phrase))
+        if rule is None or rule["status"] != "active":
+            return None
+        actions = [(item[0], dict(item[1])) for item in rule["actions"]]
+        if not self._entities_ok(actions, known_entities):
+            return None
+        return actions
+
+    # --- служебное ----------------------------------------------------
+    @staticmethod
+    def _entities_ok(actions: Iterable[Sequence[Any]], known: Iterable[str]) -> bool:
+        ids = set(known)
+        for _, arguments in actions:
+            for name in ("entity_id", "script_id", "scene_id"):
+                value = arguments.get(name)
+                if value in (None, "all", "last"):
+                    continue
+                if value not in ids:
+                    return False
+        return True
+
+    def _trim(self) -> None:
+        if len(self._rules) <= MAX_RULES:
+            return
+        ordered = sorted(self._rules.items(), key=lambda item: item[1]["last_seen"])
+        for key, _ in ordered[: len(self._rules) - MAX_RULES]:
+            del self._rules[key]

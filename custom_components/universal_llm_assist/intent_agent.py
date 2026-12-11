@@ -26,7 +26,6 @@ from homeassistant.helpers.event import async_call_later
 
 from .fast_path import match as fast_match
 from .intents import (
-    SENSOR_KINDS,
     COVER_SERVICES,
     DOMAINS,
     MEDIA_SERVICES,
@@ -99,11 +98,15 @@ class LocalIntentHandler:
         hass: HomeAssistant,
         llama: Any,
         settings: IntentSettings | None = None,
+        learned: Any = None,
+        on_learned: Any = None,
     ) -> None:
         self.hass = hass
         self._llama = llama
         self._settings = settings or IntentSettings()
         self._client = LocalModelClient(hass, self._settings)
+        self._learned = learned
+        self._on_learned = on_learned
         self._last_entity: dict[str, str] = {}
 
     async def async_handle(
@@ -122,6 +125,14 @@ class LocalIntentHandler:
             text, _acted = await self._async_execute(user_input.conversation_id, fast, entities)
             return self._result(user_input, text)
 
+        if self._learned is not None:
+            known = self._learned.lookup(user_input.text, [item.entity_id for item in entities])
+            if known:
+                LOGGER.debug("learned rule: %s", user_input.text)
+                text, acted = await self._async_execute(user_input.conversation_id, known, entities)
+                if acted:
+                    return self._result(user_input, text)
+
         if self._llama is None:
             return None
         try:
@@ -139,6 +150,21 @@ class LocalIntentHandler:
             # The model answered with plain text: this is not a command it can run.
             return None
         text, acted = await self._async_execute(user_input.conversation_id, actions, entities)
+        if acted and self._learned is not None:
+            status = self._learned.record(
+                user_input.text,
+                [(item.name, item.arguments) for item in actions],
+                [item.entity_id for item in entities],
+            )
+            if status == "active":
+                LOGGER.warning("Выучил команду: «%s»", user_input.text)
+            elif status == "pending":
+                LOGGER.warning(
+                    "Команда «%s» повторяется — подтверди её сервисом universal_llm_assist.learned",
+                    user_input.text,
+                )
+            if status and self._on_learned is not None:
+                await self._on_learned()
         return self._result(user_input, text) if acted else None
 
     @staticmethod
@@ -397,23 +423,21 @@ DOMAIN_PRIORITY = {
     "script": 6,
     "sensor": 7,
 }
-# Промпт с сотнями сущностей не влезает в контекст модели: держим потолок.
-MAX_ENTITIES = 45
+# Последняя страховка: если в доме окажется больше устройств, чем влезает в контекст,
+# список режется по приоритету и это пишется в журнал. Обычно не срабатывает.
+MAX_ENTITIES = 800
 
 
 def entities_of(hass: HomeAssistant) -> list[Entity]:
     """Everything the model may see: controllable devices, scripts, scenes, sensors.
 
-    Sensors are narrowed to temperature, humidity and CO2: the house has hundreds of
-    diagnostic sensors, and a prompt with all of them overflows the model context.
+    Every enabled device of the house goes in: no curated list, no per-domain quota.
     """
     areas = ar.async_get(hass)
     registry = er.async_get(hass)
     result: list[Entity] = []
     for state in hass.states.async_all(DOMAINS):
         if state.domain not in DOMAINS:
-            continue
-        if state.domain == "sensor" and state.attributes.get("device_class") not in SENSOR_KINDS:
             continue
         entry = registry.async_get(state.entity_id)
         if entry is not None and entry.disabled_by is not None:

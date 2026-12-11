@@ -40,7 +40,7 @@ class LlamaServer:
         binary: Path,
         model: Path,
         threads: int = 4,
-        context: int = 4096,
+        context: int = 16384,
         parallel: int = 1,
     ) -> None:
         self._binary = binary

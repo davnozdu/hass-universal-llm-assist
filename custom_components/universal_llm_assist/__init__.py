@@ -2,7 +2,10 @@
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+import voluptuous as vol
+
+from homeassistant.core import HomeAssistant, HomeAssistantError, ServiceCall, callback
+from homeassistant.helpers.storage import Store
 
 import logging
 from pathlib import Path
@@ -17,6 +20,7 @@ from .const import (
     LOCAL_PROVIDER,
 )
 from .engine import EngineError, binary_path
+from .learned import LearnedRules
 from .llama import LlamaError, LlamaServer
 from .local_voice import LocalVoiceRuntime
 from .local_voice_const import (
@@ -32,6 +36,48 @@ from .preview import FishPreviewView
 from .settings import merged_settings
 
 LOGGER = logging.getLogger(__name__)
+
+LEARNED_STORE = f"{DOMAIN}.learned"
+
+
+async def async_get_learned(hass: HomeAssistant) -> LearnedRules:
+    """Выученные фразы: грузятся один раз и живут в hass.data."""
+    state = hass.data.setdefault(DOMAIN, {})
+    rules = state.get("learned")
+    if rules is not None:
+        return rules
+    store = Store(hass, 1, LEARNED_STORE)
+    saved = await store.async_load() or {}
+    rules = LearnedRules(saved.get("rules") if isinstance(saved, dict) else None)
+    rules.store = store
+    state["learned"] = rules
+    return rules
+
+
+async def async_save_learned(hass: HomeAssistant) -> None:
+    rules = hass.data.get(DOMAIN, {}).get("learned")
+    if rules is None or not rules.dirty:
+        return
+    await rules.store.async_save({"rules": rules.as_dict()})
+    rules.dirty = False
+
+
+async def _async_learned_service(call) -> dict:
+    """Сервис подтверждения выученных команд."""
+    hass = call.hass
+    rules = await async_get_learned(hass)
+    action = call.data["action"]
+    phrase = call.data.get("phrase", "")
+    if action == "list":
+        return {"rules": rules.rules()}
+    if action == "approve":
+        if not rules.approve(phrase):
+            raise HomeAssistantError(f"Не нашёл выученную фразу: {phrase}")
+    elif action == "forget":
+        if not rules.forget(phrase):
+            raise HomeAssistantError(f"Не нашёл выученную фразу: {phrase}")
+    await async_save_learned(hass)
+    return {"rules": rules.rules()}
 
 PLATFORMS = [Platform.CONVERSATION, Platform.STT, Platform.TTS, Platform.UPDATE]
 
@@ -76,6 +122,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not state.get("preview_view_registered"):
         hass.http.register_view(FishPreviewView(hass))
         state["preview_view_registered"] = True
+    await async_get_learned(hass)
+    if not state.get("learned_service"):
+        hass.services.async_register(
+            DOMAIN,
+            "learned",
+            _async_learned_service,
+            schema=vol.Schema(
+                {
+                    vol.Required("action"): vol.In(["list", "approve", "forget"]),
+                    vol.Optional("phrase", default=""): str,
+                }
+            ),
+            supports_response=True,
+        )
+        state["learned_service"] = True
     settings = merged_settings(entry.data, entry.options)
     if settings.get(CONF_PROVIDER) == LOCAL_PROVIDER:
         state.setdefault("llama", {})
@@ -118,7 +179,32 @@ async def _async_prepare_llama(
     if server is None:
         return
     hass.data.setdefault(DOMAIN, {}).setdefault("llama", {})[entry.entry_id] = server
+    # Прогрев ждёт окончания старта: в момент setup половина устройств ещё не в состояниях.
+    await _async_wait_started(hass)
     await _async_prime_model(hass, server, settings)
+
+
+async def _async_wait_started(hass: HomeAssistant) -> None:
+    """Ждать homeassistant_started, но не дольше пяти минут."""
+    if hass.is_running:
+        return
+    import asyncio
+
+    from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+
+    done = asyncio.Event()
+
+    @callback
+    def _started(_event) -> None:
+        done.set()
+
+    unsub = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _started)
+    try:
+        await asyncio.wait_for(done.wait(), timeout=300)
+    except TimeoutError:
+        LOGGER.warning("Home Assistant did not finish starting; priming the model anyway")
+    finally:
+        unsub()
 
 
 async def _async_prime_model(

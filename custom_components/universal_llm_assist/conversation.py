@@ -103,6 +103,8 @@ class UniversalLLMConversation(
 
         if settings.get(CONF_PROVIDER) == LOCAL_PROVIDER:
             # The local model speaks its own call format and needs no chat log tools.
+            from . import async_get_learned, async_save_learned  # локальный импорт без циклов
+
             handler = LocalIntentHandler(
                 self.hass,
                 local_llama(self.hass, self.entry.entry_id),
@@ -111,6 +113,8 @@ class UniversalLLMConversation(
                     timeout=int(settings.get(CONF_LOCAL_TIMEOUT, LOCAL_TIMEOUT)),
                     fast=bool(settings.get(CONF_LOCAL_FAST, True)),
                 ),
+                learned=await async_get_learned(self.hass),
+                on_learned=lambda: async_save_learned(self.hass),
             )
             local_result = await handler.async_handle(user_input)
             if local_result is not None:
