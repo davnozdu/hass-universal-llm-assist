@@ -567,6 +567,22 @@ def tie_candidates(
         else:
             return None, []
 
+    # Названный прибор важнее комнаты: «включи ленту в коридоре» — это лента,
+    # хотя в коридоре есть и ночник, и потолочная лампа.
+    named_device = {
+        word
+        for word in words - set(places) - FILLER - GENERIC - set(ACTION_FORMS)
+        if len(word) >= 3
+    }
+    # Но если фраза называет и общий прибор («свет»), не сужаем: «свет в зале и телевизор»
+    # — просьба про два прибора, пусть решает общий проход или модель.
+    if named_device and not any(word in phrase.split() for word in GENERIC):
+        explaining = [
+            entity for entity in pool if explained_tokens(entity, named_device) >= named_device
+        ]
+        if explaining:
+            pool = explaining
+
     # «свет/лампа/люстра» без слова «ночник» — это не ночник, но только если есть выбор:
     # в комнате, где кроме ночника ничего нет, ночник и есть ответ.
     if wants_light(phrase):
