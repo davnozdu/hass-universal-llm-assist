@@ -189,3 +189,37 @@ def test_different_actions_are_not_duplicates():
         rules.record("выключи свет в зале", off, LIGHT)
     assert rules.drop_duplicates() == 0
     assert len(rules.rules()) == 2
+
+
+# --- одна команда разными словами ------------------------------------------
+
+
+def test_similarity_accepts_asr_slips():
+    # «Ключи ленту в зале» — тот же смысл: начала слова не хватило.
+    assert learned.similarity("включи ленту в зале", "ключи ленту в зале") >= 0.5
+    # «Туалеге» вместо «туалете» — окончание/опечатка.
+    assert learned.similarity("выключи свет в туалете", "выключи свет в туалеге") >= 0.5
+    assert learned.similarity("выключи свет в ванной", "выключи свет в ванне") >= 0.5
+
+
+def test_similarity_does_not_merge_other_rooms_or_devices():
+    assert learned.similarity("включи ленту в зале", "включи ленту в спальне") == 0.0
+    assert learned.similarity("включи свет в зале", "включи ленту в зале") == 0.0
+    assert learned.similarity("включи свет в зале", "выключи свет в зале") == 0.0
+
+
+def test_variant_counts_toward_the_same_rule():
+    rules = learned.LearnedRules()
+    for _ in range(2):
+        rules.confirm("включи ленту в зале", TURN_ON, ENTITIES)
+    # Третье подтверждение пришло кривым распознаванием — счётчик тот же.
+    assert rules.confirm("ключи ленту в зале", TURN_ON, ENTITIES) == "active"
+    assert [item["phrase"] for item in rules.rules(status="active")] == ["включи ленту в зале"]
+    assert len(rules.rules()) == 1
+
+
+def test_variant_lookup_finds_active_rule():
+    rules = learned.LearnedRules()
+    for _ in range(3):
+        rules.confirm("включи ленту в зале", TURN_ON, ENTITIES)
+    assert rules.lookup("ключи ленту в зале", ENTITIES) == TURN_ON

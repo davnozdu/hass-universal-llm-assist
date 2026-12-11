@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import difflib
 import time
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -115,6 +116,55 @@ def duplicate_keys(rules: Iterable[Mapping[str, Any]]) -> list[str]:
     return doomed
 
 
+# Глаголы, которые меняют смысл на противоположный: «включи» и «выключи» —
+# не одна и та же команда, как бы похоже они ни выглядели по буквам.
+ON_VERBS = frozenset({"включи", "включить", "включай", "вруби", "запусти", "запустить", "подними", "открой"})
+OFF_VERBS = frozenset({"выключи", "выключить", "выключай", "погаси", "потуши", "отключи", "закрой", "опусти"})
+
+# Порог: слова должны совпасть не меньше чем на две трети, а буквы — почти целиком.
+# «Ключи ленту в зале» и «включи ленту в зале» — одна команда, а «включи свет
+# в зале» и «включи ленту в зале» — разные, хотя тоже похожи.
+SIMILARITY_JACCARD = 0.7
+SIMILARITY_LETTERS = 0.8
+SIMILARITY_JACCARD_LOOSE = 0.5
+SIMILARITY_LETTERS_LOOSE = 0.9
+
+
+def _polarity(words: Iterable[str]) -> str | None:
+    found = set(words)
+    on = bool(found & ON_VERBS)
+    off = bool(found & OFF_VERBS)
+    if on and not off:
+        return "on"
+    if off and not on:
+        return "off"
+    return None
+
+
+def similarity(left: str, right: str) -> float:
+    """Насколько две фразы — одна и та же команда.
+
+    Считаем по словам (совпадающая часть) и по буквам (устойчивость к окончаниям
+    и ошибкам распознавания), но противоположные глаголы разводят фразы намеренно.
+    """
+    first, second = phrase_key(left), phrase_key(right)
+    if not first or not second:
+        return 0.0
+    if first == second:
+        return 1.0
+    words_first, words_second = set(first.split()), set(second.split())
+    polarity_first, polarity_second = _polarity(words_first), _polarity(words_second)
+    if polarity_first and polarity_second and polarity_first != polarity_second:
+        return 0.0
+    shared = len(words_first & words_second) / len(words_first | words_second)
+    letters = difflib.SequenceMatcher(None, first, second).ratio()
+    if shared >= SIMILARITY_JACCARD and letters >= SIMILARITY_LETTERS:
+        return max(shared, letters)
+    if shared >= SIMILARITY_JACCARD_LOOSE and letters >= SIMILARITY_LETTERS_LOOSE:
+        return max(shared, letters)
+    return 0.0
+
+
 def phrase_key(text: str) -> str:
     """Одинаковые по смыслу фразы должны совпадать: регистр, ё, пунктуация, пробелы."""
     cleaned = text.lower().replace("ё", "е")
@@ -167,6 +217,8 @@ class LearnedRules:
         key = phrase_key(phrase)
         if len(key.split()) < 2:
             return None
+        # Тот же смысл другими словами — то же правило: «ключи ленту в зале».
+        key = self._find_key(phrase) or key
         signature = actions_key(actions)
         rule = self._rules.get(key)
         now = time.time()
@@ -213,7 +265,7 @@ class LearnedRules:
         за правильность поручился сам хозяин дома, а не совпадение с именем прибора.
         """
         status = self.record(phrase, actions, known_entities)
-        key = phrase_key(phrase)
+        key = self._find_key(phrase) or phrase_key(phrase)
         rule = self._rules.get(key)
         if rule is not None and rule["count"] >= THRESHOLD and rule["status"] != "active":
             rule["status"] = "active"
@@ -223,7 +275,8 @@ class LearnedRules:
 
     def unconfirm(self, phrase: str) -> str | None:
         """Сказали «нет»: снять одно подтверждение (его записали заранее, как «молчание»)."""
-        rule = self._rules.get(phrase_key(phrase))
+        key = self._find_key(phrase) or phrase_key(phrase)
+        rule = self._rules.get(key)
         if rule is None:
             return None
         rule["count"] = max(0, int(rule.get("count", 1)) - 1)
@@ -323,9 +376,22 @@ class LearnedRules:
         return True
 
     # --- применение ---------------------------------------------------
+    def _find_key(self, phrase: str) -> str | None:
+        """Ключ правила: точный, иначе самый похожий из уже записанных."""
+        key = phrase_key(phrase)
+        if key in self._rules:
+            return key
+        best_key, best_score = None, 0.0
+        for known in self._rules:
+            score = similarity(phrase, known)
+            if score > best_score:
+                best_key, best_score = known, score
+        return best_key if best_score > 0 else None
+
     def lookup(self, phrase: str, known_entities: Iterable[str]) -> list[tuple[str, dict]] | None:
         """Готовые вызовы, если фраза выучена и правило безопасно применить."""
-        rule = self._rules.get(phrase_key(phrase))
+        key = self._find_key(phrase)
+        rule = self._rules.get(key) if key is not None else None
         if rule is None or rule["status"] != "active":
             return None
         actions = [(item[0], dict(item[1])) for item in rule["actions"]]
