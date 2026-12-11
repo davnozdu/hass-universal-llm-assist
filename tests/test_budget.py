@@ -50,6 +50,13 @@ class ClampTest(unittest.TestCase):
         self.assertEqual(budget.clamp_budget(20), 20.0)
 
 
+class DefaultTest(unittest.TestCase):
+    def test_default_is_three_seconds(self):
+        """Тёплый разбор на NAS — 1.3–2.0 с, поэтому бюджет по умолчанию 3 с."""
+        self.assertEqual(budget.DEFAULT_BUDGET, 3.0)
+        self.assertLess(budget.DEFAULT_BUDGET, budget.MAX_BUDGET)
+
+
 class DeadlineTest(unittest.TestCase):
     def test_fresh_deadline_has_time(self):
         deadline = budget.Deadline(5)

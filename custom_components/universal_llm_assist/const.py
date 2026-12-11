@@ -66,6 +66,6 @@ LOCAL_PROVIDER = "local"
 LOCAL_MODEL_NAME = "functiongemma-ha-ru"
 LOCAL_TIMEOUT = 10
 # Сколько секунд ждём модель на одну фразу. Настройка: слабый сервер — больше.
-LOCAL_BUDGET = 4.0
+LOCAL_BUDGET = 3.0
 LOCAL_GPU_LAYERS = 0
 LOCAL_CONTEXT = 2048

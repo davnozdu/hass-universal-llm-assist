@@ -61,7 +61,7 @@ class IntentSettings:
     model: str = "functiongemma-ha-ru"
     timeout: int = 10
     fast: bool = True
-    budget: float = 4.0
+    budget: float = 3.0
 
 
 class LocalModelClient:
