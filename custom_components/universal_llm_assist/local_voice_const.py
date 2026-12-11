@@ -5,6 +5,7 @@ from dataclasses import dataclass
 CONF_LOCAL_ENABLED = "local_voice_enabled"
 CONF_ASR_LANGUAGE = "local_asr_language"
 CONF_ASR_MODE = "local_asr_mode"
+CONF_DENOISE = "local_denoise"
 CONF_VOICE = "local_voice"
 CONF_SPEED = "local_speed"
 CONF_THREADS = "local_threads"
@@ -30,6 +31,7 @@ DEFAULTS = {
     CONF_LOCAL_ENABLED: False,
     CONF_ASR_LANGUAGE: "ru",
     CONF_ASR_MODE: ASR_MODE_ACCURATE,
+    CONF_DENOISE: True,
     CONF_VOICE: "xenia",
     CONF_SPEED: 1.0,
     CONF_THREADS: 4,

@@ -21,7 +21,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from . import local_runtime
 from .engine import EngineError
 from .local_voice import LocalVoiceRuntime
-from .local_voice_const import ASR_LANGUAGES
+from .local_voice_const import ASR_LANGUAGES, CONF_DENOISE
 
 LOGGER = logging.getLogger(__name__)
 MAX_AUDIO_BYTES = 16000 * 2 * 120  # two minutes, the recognizer's limit
@@ -91,7 +91,8 @@ class LocalVoiceSTT(SpeechToTextEntity):
         from .audio_clean import clean_pcm, save_last_wav
 
         raw = pcm
-        pcm = await self.hass.async_add_executor_job(clean_pcm, pcm)
+        denoise = bool(self._runtime.settings.get(CONF_DENOISE, True))
+        pcm = await self.hass.async_add_executor_job(clean_pcm, pcm, 16000, denoise)
         if LOGGER.isEnabledFor(logging.DEBUG):
             # Живая запись последней фразы: по ней видно, где шум, а где речь.
             await self.hass.async_add_executor_job(

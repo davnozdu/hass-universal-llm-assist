@@ -24,6 +24,7 @@ from homeassistant.helpers.selector import (
 
 from .engine import AsrServer, EngineError, binary_path, synthesize
 from .local_voice_const import (
+    CONF_DENOISE,
     ASR_AUTO,
     ASR_BEAM,
     ASR_LANGUAGES,
@@ -160,6 +161,7 @@ def local_voice_schema(current: dict[str, Any]) -> vol.Schema:
                     mode=SelectSelectorMode.DROPDOWN,
                 )
             ),
+            vol.Required(CONF_DENOISE, default=values[CONF_DENOISE]): BooleanSelector(),
             vol.Required(CONF_ASR_MODE, default=values[CONF_ASR_MODE]): SelectSelector(
                 SelectSelectorConfig(
                     options=[ASR_MODE_ACCURATE, ASR_MODE_FAST],
@@ -189,6 +191,7 @@ def clean_local_input(user_input: dict[str, Any]) -> dict[str, Any]:
         CONF_LOCAL_ENABLED: bool(user_input[CONF_LOCAL_ENABLED]),
         CONF_ASR_LANGUAGE: user_input[CONF_ASR_LANGUAGE],
         CONF_ASR_MODE: user_input[CONF_ASR_MODE],
+        CONF_DENOISE: bool(user_input[CONF_DENOISE]),
         CONF_VOICE: user_input[CONF_VOICE],
         CONF_SPEED: round(float(user_input[CONF_SPEED]), 2),
         CONF_THREADS: int(user_input[CONF_THREADS]),

@@ -172,7 +172,8 @@
           "local_asr_mode": "Recognition mode",
           "local_voice": "Voice",
           "local_speed": "Speech speed",
-          "local_threads": "CPU threads"
+          "local_threads": "CPU threads",
+          "local_denoise": "Noise reduction and gain"
         },
         "data_description": {
           "local_voice_enabled": "Adds Local Voice to the speech-to-text and text-to-speech choices of voice pipelines. About 57 MB of models are downloaded the first time.",
