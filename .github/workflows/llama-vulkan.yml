@@ -1,0 +1,82 @@
+name: llama-server-vulkan
+
+# Второй движок: тот же llama-server, но собранный с Vulkan-бэкендом.
+# Один бинарь умеет и GPU, и CPU: сколько слоёв отдать видеокарте, решает `-ngl`
+# при запуске. Если Vulkan-загрузчика нет, бэкенд просто не поднимется и всё
+# работает на процессоре, как раньше.
+#
+# Сборка под Alpine (musl), потому что Home Assistant Core живёт на musl.
+# SIMD отключён так же, как в основной сборке: NAS на Celeron без AVX.
+
+on:
+  workflow_dispatch:
+    inputs:
+      llama_ref:
+        description: "Тег или ветка llama.cpp"
+        default: "master"
+  push:
+    tags: ["bin-v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      LLAMA_REF: ${{ github.event.inputs.llama_ref || 'master' }}
+    steps:
+      - name: Сборка в Alpine с Vulkan
+        run: |
+          mkdir -p out
+          docker run --rm -v "$PWD/out:/out" -e LLAMA_REF="$LLAMA_REF" alpine:3.20 sh -c '
+            set -e
+            apk add --no-cache build-base cmake git linux-headers \
+              vulkan-loader-dev vulkan-headers shaderc
+            git clone --depth 1 --branch "$LLAMA_REF" https://github.com/ggml-org/llama.cpp src
+            cmake -S src -B src/build \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DBUILD_SHARED_LIBS=OFF \
+              -DGGML_BACKEND_DL=OFF \
+              -DGGML_VULKAN=ON \
+              -DLLAMA_CURL=OFF \
+              -DGGML_NATIVE=OFF \
+              -DGGML_OPENMP=OFF \
+              -DGGML_AVX=OFF \
+              -DGGML_AVX2=OFF \
+              -DGGML_AVX512=OFF \
+              -DGGML_FMA=OFF \
+              -DGGML_F16C=OFF \
+              -DGGML_BMI2=OFF \
+              -DGGML_CPU_ALL_VARIANTS=OFF \
+              -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc"
+            cmake --build src/build --target llama-server -j"$(nproc)"
+            mkdir -p /out/bin
+            cp src/build/bin/llama-server /out/bin/llama-server-vulkan
+            cd /out/bin && tar czf /out/llama-server-vulkan.tar.gz llama-server-vulkan
+            ldd llama-server-vulkan || true
+            ./llama-server-vulkan --version
+            ./llama-server-vulkan --list-devices || true
+          '
+
+      - name: Проверка артефакта
+        run: |
+          file out/bin/llama-server-vulkan
+          size=$(stat -c%s out/bin/llama-server-vulkan)
+          echo "размер: $size байт"
+          test "$size" -gt 5000000
+          # строки Vulkan в бинаре: подтверждают, что бэкенд собран
+          strings out/bin/llama-server-vulkan | grep -qi "libvulkan" 
+          tar tzf out/llama-server-vulkan.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: llama-server-vulkan-x86_64
+          path: out/llama-server-vulkan.tar.gz
+          if-no-files-found: error
+
+      - name: Приложить к релизу
+        if: startsWith(github.ref, 'refs/tags/bin-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/llama-server-vulkan.tar.gz
