@@ -223,3 +223,37 @@ def test_variant_lookup_finds_active_rule():
     for _ in range(3):
         rules.confirm("включи ленту в зале", TURN_ON, ENTITIES)
     assert rules.lookup("ключи ленту в зале", ENTITIES) == TURN_ON
+
+
+def _rule(phrase, count, status):
+    return {
+        "phrase": phrase,
+        "actions": [[name, dict(arguments)] for name, arguments in TURN_ON],
+        "signature": learned.actions_key(TURN_ON),
+        "count": count,
+        "status": status,
+        "first_seen": 1.0,
+        "last_seen": 2.0,
+    }
+
+
+def test_duplicates_merge_counts_and_status():
+    # Так выглядел кэш после недели распознавания: одна команда разными словами.
+    rules = learned.LearnedRules({
+        "включи ленту в зале": _rule("включи ленту в зале", 3, "active"),
+        "ключи ленту в зале": _rule("ключи ленту в зале", 1, "watching"),
+    })
+    assert rules.drop_duplicates() == 1
+    left = rules.rules()
+    assert len(left) == 1
+    assert left[0]["status"] == "active"
+    assert left[0]["count"] == 4
+
+
+def test_duplicates_do_not_merge_other_rooms():
+    rules = learned.LearnedRules({
+        "включи ленту в зале": _rule("включи ленту в зале", 3, "active"),
+        "включи ленту в спальне": _rule("включи ленту в спальне", 1, "watching"),
+    })
+    assert rules.drop_duplicates() == 0
+    assert len(rules.rules()) == 2

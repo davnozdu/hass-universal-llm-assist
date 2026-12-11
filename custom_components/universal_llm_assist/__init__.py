@@ -89,6 +89,10 @@ async def _async_learned_service(call) -> dict:
         from .review import async_review_learned
 
         return await async_review_learned(hass)
+    if action == "dedupe":
+        merged = rules.drop_duplicates()
+        await async_save_learned(hass)
+        return {"merged": merged, "rules": rules.rules()}
     if action == "approve":
         if not rules.approve(phrase):
             raise HomeAssistantError(f"Не нашёл выученную фразу: {phrase}")
@@ -235,7 +239,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             schema=vol.Schema(
                 {
                     vol.Required("action"): vol.In(
-                        ["list", "search", "approve", "forget", "reset", "review"]
+                        ["list", "search", "approve", "forget", "reset", "review", "dedupe"]
                     ),
                     vol.Optional("phrase", default=""): str,
                     vol.Optional("query", default=""): str,

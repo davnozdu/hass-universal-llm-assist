@@ -364,8 +364,39 @@ class LearnedRules:
         return removed
 
     def drop_duplicates(self) -> int:
-        """Убрать правила-близнецы: тот же вызов, та же фраза другими словами."""
-        return self.forget_keys(duplicate_keys(self._rules.values()))
+        """Склеить правила-близнецы: та же команда, та же фраза другими словами.
+
+        «Ключи ленту в зале» и «включи ленту в зале» — одна команда. Счётчики
+        складываются, статус берётся строже: если хоть одно правило было active,
+        склеенное тоже active. Вызовы должны совпадать, иначе склеивать нечего.
+        """
+        removed = self.forget_keys(duplicate_keys(self._rules.values()))
+        merged = 0
+        keys = list(self._rules)
+        for index, left in enumerate(keys):
+            if left not in self._rules:
+                continue
+            for right in keys[index + 1 :]:
+                if right not in self._rules:
+                    continue
+                if similarity(left, right) <= 0:
+                    continue
+                first, second = self._rules[left], self._rules[right]
+                if first.get("signature") != second.get("signature"):
+                    continue
+                survivor = left if first.get("count", 1) >= second.get("count", 1) else right
+                other = right if survivor == left else left
+                keep, drop = self._rules[survivor], self._rules[other]
+                keep["count"] = int(keep.get("count", 1)) + int(drop.get("count", 1))
+                if drop.get("status") == "active":
+                    keep["status"] = "active"
+                keep["first_seen"] = min(keep.get("first_seen", 0), drop.get("first_seen", 0))
+                keep["last_seen"] = max(keep.get("last_seen", 0), drop.get("last_seen", 0))
+                self._rules.pop(other, None)
+                merged += 1
+        if merged:
+            self.dirty = True
+        return removed + merged
 
     def forget(self, phrase: str) -> bool:
         key = phrase_key(phrase)
