@@ -320,11 +320,19 @@ def color_kwargs(color: str) -> dict[str, Any]:
     raise ValueError(f"unknown colour: {color}")
 
 
+NO_DATA = ("unavailable", "unknown", "none", "")
+
+
 def state_speech(state: Any) -> str:
     """Russian sentence for a single entity state."""
     name = state.name
     domain = state.domain
-    unit = state.attributes.get("unit_of_measurement", "")
+    unit = state.attributes.get("unit_of_measurement") or "" if state.attributes else ""
+    if str(state.state).lower() in NO_DATA:
+        # Датчик отвалился: честно говорим об этом, а не читаем «unavailable %».
+        return f"{name}: сейчас нет данных."
+    if str(state.state).lower() == "off" and domain == "sensor":
+        return f"{name}: выключен."
     if domain == "sensor":
         value = state.state.replace(".", ",")
         return f"{name}: {value} {unit}".strip()

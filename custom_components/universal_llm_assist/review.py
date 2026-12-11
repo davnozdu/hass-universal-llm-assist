@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 
@@ -144,7 +145,23 @@ async def _cloud_answer(
 
 
 async def async_review_learned(hass: HomeAssistant) -> dict:
-    """Один проход по выученному: удалить мусор, починить расхождения."""
+    """Один проход по выученному: удалить мусор, починить расхождения.
+
+    Строго в один поток: фразы идут по одной, второй проход поверх первого не
+    запускается. Модель одна, параллельные запросы только мешают ей и греют CPU.
+    """
+    from . import async_get_learned, async_save_learned
+
+    state = hass.data.setdefault(DOMAIN, {})
+    lock = state.setdefault("learned_review_lock", asyncio.Lock())
+    if lock.locked():
+        LOGGER.warning("Проверка выученного уже идёт — второй проход пропускаю")
+        return {"skipped": "already running"}
+    async with lock:
+        return await _async_review_locked(hass)
+
+
+async def _async_review_locked(hass: HomeAssistant) -> dict:
     from . import async_get_learned, async_save_learned
 
     rules = await async_get_learned(hass)

@@ -187,3 +187,27 @@ class SensorPickTest(unittest.TestCase):
             self.calls("какая температура в спальне"),
             [("get_device_status", {"entity_id": "sensor.spalnia_temperature"})],
         )
+
+
+class StateSpeechTest(unittest.TestCase):
+    """Отвалившийся датчик не должен читаться как «unavailable %»."""
+
+    class _State:
+        def __init__(self, entity_id, value, attributes=None):
+            self.entity_id = entity_id
+            self.domain = entity_id.split(".")[0]
+            self.name = attributes.get("friendly_name", entity_id) if attributes else entity_id
+            self.state = value
+            self.attributes = attributes or {}
+
+    def test_unavailable_sensor(self):
+        state = self._State(
+            "sensor.spalnia_humidity",
+            "unavailable",
+            {"unit_of_measurement": "%", "friendly_name": "Спальня Влажность"},
+        )
+        self.assertEqual(intent.state_speech(state), "Спальня Влажность: сейчас нет данных.")
+
+    def test_normal_sensor(self):
+        state = self._State("sensor.zal_temperature", "21.5", {"unit_of_measurement": "°C"})
+        self.assertEqual(intent.state_speech(state), "sensor.zal_temperature: 21,5 °C")
