@@ -142,7 +142,11 @@ async def _async_prime_model(
     )
     try:
         entities = entities_of(hass)
-        LOGGER.warning("Priming the local intent model with %d entities", len(entities))
+        LOGGER.warning(
+            "Priming the local intent model with %d entities: %s",
+            len(entities),
+            ", ".join(item.entity_id for item in entities),
+        )
         await client.async_chat(server.url, system_prompt(entities), "включи свет в зале")
     except Exception as err:  # noqa: BLE001 - warm-up must never break the setup
         LOGGER.warning("Local intent warm-up skipped: %s", err)
