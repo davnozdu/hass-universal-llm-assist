@@ -127,6 +127,11 @@ class LocalIntentHandler:
     PENDING_LIMIT = 32
     LAST_LIMIT = 256
 
+    def refresh_learned(self, learned: Any) -> None:
+        """Выученные команды могли пополниться другим запросом — берём свежие."""
+        if learned is not None:
+            self._learned = learned
+
     def _now(self) -> float:
         return asyncio.get_running_loop().time()
 

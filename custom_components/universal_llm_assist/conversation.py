@@ -71,6 +71,11 @@ async def async_setup_entry(
     async_add_entities([UniversalLLMConversation(entry)])
 
 
+# Обработчик на запись интеграции: в нём память диалога, и она должна переживать
+# отдельные фразы. Рядом — настройки, при которых он собран.
+_LOCAL_HANDLERS: dict[str, tuple[LocalIntentHandler, tuple]] = {}
+
+
 class UniversalLLMConversation(
     conversation.ConversationEntity, conversation.AbstractConversationAgent
 ):
@@ -106,18 +111,32 @@ class UniversalLLMConversation(
             # The local model speaks its own call format and needs no chat log tools.
             from . import async_get_learned, async_save_learned  # локальный импорт без циклов
 
-            handler = LocalIntentHandler(
-                self.hass,
-                local_llama(self.hass, self.entry.entry_id),
-                IntentSettings(
-                    model=str(settings.get(CONF_LOCAL_MODEL, LOCAL_MODEL_NAME)),
-                    timeout=int(settings.get(CONF_LOCAL_TIMEOUT, LOCAL_TIMEOUT)),
-                    fast=bool(settings.get(CONF_LOCAL_FAST, True)),
-                    budget=clamp_budget(settings.get(CONF_LOCAL_BUDGET, LOCAL_BUDGET)),
-                ),
-                learned=await async_get_learned(self.hass),
-                on_learned=lambda: async_save_learned(self.hass),
+            # Обработчик живёт вместе с сущностью: в нём память диалога («второй»,
+            # «включи его ещё раз»). Новый экземпляр на каждую фразу эту память терял.
+            key = (
+                str(settings.get(CONF_LOCAL_MODEL, LOCAL_MODEL_NAME)),
+                int(settings.get(CONF_LOCAL_TIMEOUT, LOCAL_TIMEOUT)),
+                bool(settings.get(CONF_LOCAL_FAST, True)),
+                clamp_budget(settings.get(CONF_LOCAL_BUDGET, LOCAL_BUDGET)),
             )
+            cached = _LOCAL_HANDLERS.get(self.entry.entry_id)
+            handler = cached[0] if cached and cached[1] == key else None
+            if handler is None:
+                handler = LocalIntentHandler(
+                    self.hass,
+                    local_llama(self.hass, self.entry.entry_id),
+                    IntentSettings(
+                        model=key[0],
+                        timeout=key[1],
+                        fast=key[2],
+                        budget=key[3],
+                    ),
+                    learned=await async_get_learned(self.hass),
+                    on_learned=lambda: async_save_learned(self.hass),
+                )
+                _LOCAL_HANDLERS[self.entry.entry_id] = (handler, key)
+            else:
+                handler.refresh_learned(await async_get_learned(self.hass))
             local_result = await handler.async_handle(user_input)
             if local_result is not None:
                 return local_result
