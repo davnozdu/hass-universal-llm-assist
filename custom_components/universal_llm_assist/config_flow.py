@@ -41,6 +41,7 @@ from .const import (
     CONF_LOCAL_FALLBACK,
     CONF_LOCAL_FALLBACK_ENTRY,
     CONF_CONFIRM_WINDOW,
+    CONF_CONFIRM_LEARNED,
     CONF_LOCAL_CONFIRM,
     CONF_LOCAL_FAST,
     CONF_LOCAL_MODEL_ENABLED,
@@ -405,6 +406,25 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
             description_placeholders={"current": "да" if current else "нет"},
         )
 
+    async def async_step_local_confirm_learned(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Переспрашивать и выученные команды."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="", data={**self._settings, **user_input}
+            )
+        current = self._settings.get(CONF_CONFIRM_LEARNED, True)
+        return self.async_show_form(
+            step_id="local_confirm_learned",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_CONFIRM_LEARNED, default=current): BooleanSelector(),
+                }
+            ),
+            description_placeholders={"current": "да" if current else "нет"},
+        )
+
     async def async_step_local_confirm_window(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -466,6 +486,7 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
                 "local_fast",
                 "local_model_enabled",
                 "local_confirm",
+                "local_confirm_learned",
                 "local_confirm_window",
                 "local_escalation",
                 "local_budget",

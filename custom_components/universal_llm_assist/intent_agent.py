@@ -85,6 +85,7 @@ class IntentSettings:
     budget: float = 3.0
     confirm: bool = False
     confirm_window: float = 6.0
+    confirm_learned: bool = True
 
 
 class LocalModelClient:
@@ -309,8 +310,11 @@ class LocalIntentHandler:
                 if self._learned is not None
                 else None
             )
+            # Пока помощник полируется, спрашиваем даже выученное — так правило
+            # продолжает набирать подтверждения и не застревает в одной формулировке.
+            keep_asking = self._settings.confirm and self._settings.confirm_learned
             return await self._async_run_actions(
-                user_input, fast, entities, phrase, ask=False if known else None
+                user_input, fast, entities, phrase, ask=True if known and keep_asking else (False if known else None)
             )
 
         if self._learned is not None:
@@ -319,7 +323,12 @@ class LocalIntentHandler:
                 LOGGER.debug("learned rule: %s", phrase)
                 actions = [Action(name, dict(arguments)) for name, arguments in known]
                 result = await self._async_run_actions(
-                    user_input, actions, entities, phrase, learn=False, ask=False
+                    user_input,
+                    actions,
+                    entities,
+                    phrase,
+                    learn=False,
+                    ask=True if (self._settings.confirm and self._settings.confirm_learned) else False,
                 )
                 if result is not None:
                     return result

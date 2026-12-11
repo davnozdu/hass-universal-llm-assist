@@ -32,6 +32,9 @@ CONF_LOCAL_FAST = "local_intent_fast"
 CONF_LOCAL_MODEL_ENABLED = "local_intent_model_enabled"
 # Явное подтверждение: после команды ассистент спрашивает «Верно?» и ждёт ответа.
 CONF_LOCAL_CONFIRM = "local_confirm_explicit"
+# Переспрашивать и выученные команды: пока помощник полируется, спрашиваем всё.
+CONF_CONFIRM_LEARNED = "local_confirm_learned"
+CONFIRM_LEARNED_DEFAULT = True
 CONF_CONFIRM_WINDOW = "local_confirm_window"
 CONFIRM_WINDOW = 6.0
 CONF_LEARNED_REVIEW = "learned_review"

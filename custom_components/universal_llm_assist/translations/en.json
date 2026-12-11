@@ -73,7 +73,8 @@
           "local_escalation": "Send difficult requests to the cloud",
           "local_budget": "Answer budget, seconds",
           "local_gpu": "GPU for the model",
-          "learned_review": "Review learned commands"
+          "learned_review": "Review learned commands",
+          "local_confirm_learned": "Ask also for learned commands"
         },
         "description": "{provider_name} key saved: {llm_key_status}. Fish Audio key saved: {fish_key_status}. A check mark means the key is stored in Home Assistant."
       },
@@ -233,6 +234,13 @@
         "description": "Stage two is the small model on this server; it is asked when stage one is not sure. Turn it off if the model starts misbehaving: its process is then not started at all and the phrase goes to the command cache or straight to the cloud. Now: {current}. On by default.",
         "data": {
           "local_intent_model_enabled": "Ask the local model"
+        }
+      },
+      "local_confirm_learned": {
+        "title": "Ask also for learned commands",
+        "description": "While the assistant is being polished, ask “Right?” even for cached commands, so the rule keeps collecting confirmations.",
+        "data": {
+          "local_confirm_learned": "Ask for learned too"
         }
       }
     },
