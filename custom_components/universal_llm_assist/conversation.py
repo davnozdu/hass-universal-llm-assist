@@ -10,6 +10,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_API_KEY, CONF_PROMPT, MATCH_ALL
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers import area_registry as area_helper
 from homeassistant.helpers import intent as intent_helper
 from homeassistant.helpers import llm
 from homeassistant.exceptions import HomeAssistantError
@@ -89,7 +90,23 @@ async def async_setup_entry(
 
 # Обработчик на запись интеграции: в нём память диалога, и она должна переживать
 # отдельные фразы. Рядом — настройки, при которых он собран.
-_LOCAL_HANDLERS: dict[str, tuple[LocalIntentHandler, tuple]] = {}
+_LOCAL_HANDLERS: dict[str, tuple["LocalIntentHandler", tuple]] = {}
+
+
+def area_alias_map(hass: HomeAssistant) -> dict[str, str]:
+    """Синонимы комнат из реестра зон Home Assistant: «зал» -> «Гостиная».
+
+    Синоним зоны человек заводит один раз в интерфейсе HA, и голос понимает его без
+    отдельной настройки интеграции. Настройка «Синонимы комнат» остаётся для слов,
+    которых в реестре нет.
+    """
+    aliases: dict[str, str] = {}
+    for area in area_helper.async_get(hass).async_list_areas():
+        for alias in getattr(area, "aliases", None) or ():
+            word = str(alias).strip().lower().replace("ё", "е")
+            if len(word) >= 3:
+                aliases[word] = area.name
+    return aliases
 
 
 class UniversalLLMConversation(
@@ -186,7 +203,10 @@ class UniversalLLMConversation(
                         confirm_window=key[6],
                         confirm_learned=key[7],
                         filtered=key[8],
-                        area_aliases=parse_area_aliases(key[9]),
+                        area_aliases={
+                            **area_alias_map(self.hass),
+                            **parse_area_aliases(key[9]),
+                        },
                     ),
                     learned=await async_get_learned(self.hass),
                     on_learned=lambda: async_save_learned(self.hass),
