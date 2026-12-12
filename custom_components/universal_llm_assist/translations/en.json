@@ -67,6 +67,7 @@
           "fish_browser_preview": "Listen to voice in browser",
           "local_voice": "Local voice (recognition and speech without the cloud)",
           "local_fast": "Stage one: match the phrase without the model",
+          "local_filter": "What the model sees: only voice-controllable entities",
           "local_model_enabled": "Stage two: the local model",
           "local_confirm": "Command confirmation",
           "local_confirm_window": "How long to wait",
@@ -230,6 +231,13 @@
           "local_intent_fast": "Match the phrase without the model"
         }
       },
+      "local_filter": {
+        "title": "What the model sees: only voice-controllable entities",
+        "description": "The list for the model holds devices, scripts, scenes and temperature, humidity and CO2 sensors. Device settings (filter reset, locks, notifications), OwnTone media player duplicates and other sensors are dropped: they are not controlled by voice, and a long list makes the model confuse similar names. Learned commands are always visible — their entities are never dropped. Now: {current}. On by default.",
+        "data": {
+          "local_only_controllable": "Show only voice-controllable entities"
+        }
+      },
       "local_model_enabled": {
         "title": "Stage two: the local model",
         "description": "Stage two is the small model on this server; it is asked when stage one is not sure. Turn it off if the model starts misbehaving: its process is then not started at all and the phrase goes to the command cache or straight to the cloud. Now: {current}. On by default.",
@@ -280,6 +288,7 @@
       "fish_browser_preview": "Listen to voice in browser",
       "local_voice": "Local voice (recognition and speech without the cloud)",
       "local_fast": "Stage one: match the phrase without the model",
+      "local_filter": "What the model sees: only voice-controllable entities",
       "local_model_enabled": "Stage two: the local model",
       "local_confirm": "Command confirmation",
       "local_confirm_window": "How long to wait",

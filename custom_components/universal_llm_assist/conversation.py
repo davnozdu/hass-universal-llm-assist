@@ -22,6 +22,7 @@ from .const import (
     CONF_CONFIRM_LEARNED,
     CONF_LOCAL_CONFIRM,
     CONF_LOCAL_FAST,
+    CONF_LOCAL_FILTER,
     CONF_LOCAL_MODEL_ENABLED,
     CONF_LOCAL_MODEL,
     CONF_LOCAL_TIMEOUT,
@@ -164,6 +165,7 @@ class UniversalLLMConversation(
                 bool(settings.get(CONF_LOCAL_CONFIRM, True)),
                 float(settings.get(CONF_CONFIRM_WINDOW, CONFIRM_WINDOW)),
                 bool(settings.get(CONF_CONFIRM_LEARNED, True)),
+                bool(settings.get(CONF_LOCAL_FILTER, True)),
             )
             cached = _LOCAL_HANDLERS.get(self.entry.entry_id)
             handler = cached[0] if cached and cached[1] == key else None
@@ -180,6 +182,7 @@ class UniversalLLMConversation(
                         confirm=key[5],
                         confirm_window=key[6],
                         confirm_learned=key[7],
+                        filtered=key[8],
                     ),
                     learned=await async_get_learned(self.hass),
                     on_learned=lambda: async_save_learned(self.hass),

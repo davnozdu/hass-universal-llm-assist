@@ -92,9 +92,40 @@ def is_service_sensor(entity_id: str) -> bool:
     """Датчик нужен модели, только если это измерение, а не служебное поле устройства."""
     name = entity_id.lower()
     return any(word in name for word in JUNK_SENSOR_WORDS)
+
+
 CONTROLLABLE = ("light", "switch", "climate", "cover", "media_player")
 SENSOR_KINDS = {"temperature": "temp", "humidity": "humidity", "carbon_dioxide": "co2"}
 TEMP_UNITS = {"°C": "градуса", "°F": "градуса"}
+
+# Служебные поля прибора (кнопки сброса, блокировки, настройки уведомлений) голосом
+# не управляют: Home Assistant уже помечает их категориями config и diagnostic.
+JUNK_CATEGORIES = ("config", "diagnostic")
+# OwnTone — вывод своего музыкального сервера: каждый такой «плеер» дублирует
+# настоящий телевизор или колонку, и модель путает их по имени комнаты.
+DUPLICATE_ENTITY_PREFIXES = ("media_player.owntone_",)
+
+
+def usable_for_voice(
+    *,
+    entity_id: str,
+    domain: str,
+    category: str | None = None,
+    device_class: str | None = None,
+) -> bool:
+    """Стоит ли показывать эту сущность модели.
+
+    Голосом управляют приборами, а не настройками приборов: список из двух сотен
+    строк модель разбирает дольше и путает похожие имена. Поэтому в промпт идут
+    только управляемые приборы и датчики, о которых реально спрашивают.
+    """
+    if category in JUNK_CATEGORIES:
+        return False
+    if entity_id.startswith(DUPLICATE_ENTITY_PREFIXES):
+        return False
+    if domain == "sensor" and device_class not in SENSOR_KINDS:
+        return False
+    return True
 
 # Локальная модель вызывает инструменты, но не умеет говорить: на выполненную
 # команду отвечаем коротко и честно, вместо сочинённой фразы.

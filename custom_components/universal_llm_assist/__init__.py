@@ -15,6 +15,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
     CONF_LEARNED_REVIEW,
+    CONF_LOCAL_FILTER,
     CONF_LOCAL_GPU,
     CONF_LOCAL_MODEL,
     CONF_LOCAL_MODEL_ENABLED,
@@ -171,7 +172,9 @@ async def async_start_llama(
     return server
 
 
-async def _async_prepare_selector(hass: HomeAssistant) -> None:
+async def _async_prepare_selector(
+    hass: HomeAssistant, filtered: bool = True
+) -> None:
     """Обучить модель выбора устройства на устройствах этого дома (если нужно)."""
     from .intent_agent import entities_of
     from .selector import default_path, house_hash, reset, save, selector, train, use
@@ -180,12 +183,12 @@ async def _async_prepare_selector(hass: HomeAssistant) -> None:
     if hass.state is not CoreState.running:
         # Реестр состояний заполняется после старта: иначе модель обучится на пустом доме.
         async def _later(_event: Any) -> None:
-            await _async_prepare_selector(hass)
+            await _async_prepare_selector(hass, filtered)
 
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _later)
         return
 
-    entities = entities_of(hass)
+    entities = entities_of(hass, filtered)
     if len(entities) < 3:
         return
     house = house_hash(entities)
@@ -265,7 +268,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # чужих весов в поставке нет. Чтение и обучение — в фоновом потоке.
         entry.async_create_background_task(
             hass,
-            _async_prepare_selector(hass),
+            _async_prepare_selector(
+                hass, bool(settings.get(CONF_LOCAL_FILTER, True))
+            ),
             f"{DOMAIN} selector",
         )
         runtime = LocalVoiceRuntime(hass, settings)
@@ -387,7 +392,7 @@ async def _async_prime_model(
         ),
     )
     try:
-        entities = entities_of(hass)
+        entities = entities_of(hass, bool(settings.get(CONF_LOCAL_FILTER, True)))
         prompt = system_prompt(entities)
         LOGGER.warning(
             "Прогрев модели: %d устройств, промпт %d символов",

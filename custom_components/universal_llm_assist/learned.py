@@ -203,6 +203,25 @@ class LearnedRules:
             items = [item for item in items if item["status"] == status]
         return sorted(items, key=lambda item: (-item["count"], item["phrase"]))
 
+    def entity_ids(self) -> set[str]:
+        """Все сущности, к которым обращаются выученные фразы.
+
+        Их нельзя терять при любом отборе: выученная команда обязана остаться рабочей.
+        """
+        found: set[str] = set()
+        for rule in self._rules.values():
+            for action in rule.get("actions") or []:
+                if not action:
+                    continue
+                arguments = action[1] if len(action) > 1 else {}
+                for key in ("entity_id", "entity_ids", "script_id", "scene_id"):
+                    value = arguments.get(key) if isinstance(arguments, dict) else None
+                    if isinstance(value, str) and value not in ("all", "last"):
+                        found.add(value)
+                    elif isinstance(value, list):
+                        found.update(str(item) for item in value if item not in ("all", "last"))
+        return found
+
     # --- обучение -----------------------------------------------------
     def record(
         self,

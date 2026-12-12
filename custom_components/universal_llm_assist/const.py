@@ -27,6 +27,10 @@ CONF_LOCAL_BUDGET = "local_intent_budget"
 # второй движок (llama-server-vulkan) и передаётся в llama.cpp как -ngl.
 CONF_LOCAL_GPU = "local_gpu_layers"
 CONF_LOCAL_FAST = "local_intent_fast"
+# Что модель видит: только приборы, которыми реально управляют голосом.
+# Служебные поля (config/diagnostic), дубли медиаплееров OwnTone и датчики, кроме
+# температуры, влажности и CO2, в промпт не попадают — список короче, ошибок меньше.
+CONF_LOCAL_FILTER = "local_only_controllable"
 # Второй этап — маленькая локальная модель. Выключенный этап не поднимает
 # llama-server вовсе: фраза идёт в кэш команд или сразу в облако.
 CONF_LOCAL_MODEL_ENABLED = "local_intent_model_enabled"

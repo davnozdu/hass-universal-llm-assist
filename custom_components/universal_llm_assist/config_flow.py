@@ -44,6 +44,7 @@ from .const import (
     CONF_CONFIRM_LEARNED,
     CONF_LOCAL_CONFIRM,
     CONF_LOCAL_FAST,
+    CONF_LOCAL_FILTER,
     CONF_LOCAL_MODEL_ENABLED,
     CONF_LOCAL_MODEL,
     CONF_LOCAL_TIMEOUT,
@@ -387,6 +388,25 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
             description_placeholders={"current": "включён" if current else "выключен"},
         )
 
+    async def async_step_local_filter(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Показывать модели только то, чем реально управляют голосом."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="", data={**self._settings, **user_input}
+            )
+        current = self._settings.get(CONF_LOCAL_FILTER, True)
+        return self.async_show_form(
+            step_id="local_filter",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_LOCAL_FILTER, default=current): BooleanSelector(),
+                }
+            ),
+            description_placeholders={"current": "включён" if current else "выключен"},
+        )
+
     async def async_step_local_confirm(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -485,6 +505,7 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
                 "fish_browser_preview",
                 "local_voice",
                 "local_fast",
+                "local_filter",
                 "local_model_enabled",
                 "local_confirm",
                 "local_confirm_learned",

@@ -197,7 +197,9 @@ async def _async_review_locked(hass: HomeAssistant) -> dict:
     if _local_entry(hass) is None and _cloud_entry(hass) is None:
         LOGGER.debug("проверка выученного: нет ни локальной, ни облачной модели — пропускаю")
         return {"skipped": "no model"}
-    entities = entities_of(hass)
+    # Полный дом, без фильтра голоса: правило обязано найти свою сущность, даже если
+    # голосом её больше не показываем — иначе проверка удалит живую команду.
+    entities = entities_of(hass, filtered=False)
     known = [item.entity_id for item in entities]
 
     dropped = rules.drop_invalid(known)

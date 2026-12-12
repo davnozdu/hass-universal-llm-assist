@@ -49,6 +49,7 @@ from .intents import (
     COVER_SERVICES,
     DOMAINS,
     is_service_sensor,
+    usable_for_voice,
     MEDIA_SERVICES,
     SERVICES,
     Action,
@@ -82,6 +83,7 @@ class IntentSettings:
     model: str = "functiongemma-ha-ru"
     timeout: int = 10
     fast: bool = True
+    filtered: bool = True
     model_enabled: bool = True
     budget: float = 3.0
     confirm: bool = False
@@ -271,7 +273,8 @@ class LocalIntentHandler:
         Returns None when the local engine is not sure: the caller may then escalate
         to a cloud agent (opt-in) instead of answering «Не понял».
         """
-        entities = entities_of(self.hass)
+        learned_ids = self._learned.entity_ids() if self._learned is not None else set()
+        entities = entities_of(self.hass, self._settings.filtered, learned_ids)
         pending = self._take_pending(user_input.conversation_id)
         if pending is not None:
             answer = await self._async_answer_pending(user_input, entities, *pending)
@@ -861,23 +864,45 @@ DOMAIN_PRIORITY = {
 MAX_ENTITIES = 800
 
 
-def entities_of(hass: HomeAssistant) -> list[Entity]:
+def entities_of(
+    hass: HomeAssistant, filtered: bool = True, keep: set[str] | None = None
+) -> list[Entity]:
     """Everything the model may see: controllable devices, scripts, scenes, sensors.
 
-    Every enabled device of the house goes in: no curated list, no per-domain quota.
+    With `filtered` (по умолчанию) в список не попадают служебные поля приборов,
+    дубли медиаплееров и датчики, кроме температуры, влажности и CO2: голосом
+    управляют приборами, а не их настройками. `filtered=False` — полный дом,
+    нужен проверке выученных команд: правило обязано найти свою сущность.
+    `keep` — сущности из выученных команд: они остаются в списке при любом отборе.
     """
     areas = ar.async_get(hass)
     devices = dr.async_get(hass)
     registry = er.async_get(hass)
+    keep_set = keep or set()
     result: list[Entity] = []
     for state in hass.states.async_all(DOMAINS):
         if state.domain not in DOMAINS:
             continue
-        if state.domain == "sensor" and is_service_sensor(state.entity_id):
+        if (
+            state.domain == "sensor"
+            and state.entity_id not in keep_set
+            and is_service_sensor(state.entity_id)
+        ):
             # Заряд батарейки и уровень Wi-Fi модели не нужны: они только шумят.
             continue
         entry = registry.async_get(state.entity_id)
         if entry is not None and entry.disabled_by is not None:
+            continue
+        if (
+            filtered
+            and state.entity_id not in keep_set
+            and not usable_for_voice(
+                entity_id=state.entity_id,
+                domain=state.domain,
+                category=getattr(entry, "entity_category", None),
+                device_class=state.attributes.get("device_class"),
+            )
+        ):
             continue
         area_id = entry.area_id if entry is not None else None
         if area_id is None and entry is not None and entry.device_id is not None:
