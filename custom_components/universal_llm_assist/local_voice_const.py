@@ -43,11 +43,17 @@ RELEASE_URL = "https://github.com/davnozdu/hass-universal-llm-assist/releases/do
 
 @dataclass(frozen=True)
 class ModelFile:
-    """A model downloaded on first setup: gzip on the server, unpacked on disk."""
+    """A model downloaded on first setup.
+
+    Основной путь — прямой файл по адресу url (например, с HuggingFace), тогда
+    sha256 сверяется с самим файлом. Запасной путь — gzip из релиза (`url` пуст
+    или не ответил): архив проверяется по gz_sha256 и распаковывается.
+    """
 
     name: str
     gz_sha256: str
     sha256: str
+    url: str = ""
 
 
 MODEL_ASR = ModelFile(
@@ -67,9 +73,11 @@ MODEL_TTS = ModelFile(
 )
 MODEL_INTENT = ModelFile(
     "functiongemma-ha-ru-q8_0.gguf",
-    # Обученная на реальных устройствах модель: лежит архивом рядом с моделями речи.
+    # Запасной путь: gzip рядом с моделями речи, если HuggingFace не ответил.
     "19ff04e7c49dede793def46f8a026a4e74b139a02ebbfbbc19c51266e96e036f",
     "1356a5592c8944a2f244ad6d881ffa49435ae7dc020d08eac27d76b1baa1ddab",
+    # Основной путь: прямой файл на HuggingFace (без архива, sha256 самого файла).
+    "https://huggingface.co/davnozdubv/functiongemma-ha-ru/resolve/main/functiongemma-ha-ru-q8_0.gguf",
 )
 MODELS = (MODEL_ASR, MODEL_VAD, MODEL_TTS)
 INTENT_MODELS = (MODEL_INTENT,)
