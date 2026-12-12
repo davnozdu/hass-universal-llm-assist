@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import aiohttp
@@ -90,6 +90,7 @@ class IntentSettings:
     confirm: bool = False
     confirm_window: float = 6.0
     confirm_learned: bool = True
+    area_aliases: dict[str, str] = field(default_factory=dict)
 
 
 class LocalModelClient:
@@ -288,7 +289,7 @@ class LocalIntentHandler:
             return answer
 
         phrase = self.take_retry_phrase() or user_input.text
-        fast = fast_match(phrase, entities) if self._settings.fast else None
+        fast = fast_match(phrase, entities, self._settings.area_aliases) if self._settings.fast else None
         LOGGER.debug(
             "шаблон: «%s» -> %s",
             phrase,
@@ -542,7 +543,7 @@ class LocalIntentHandler:
 
     async def async_dry_run(self, phrase: str, entities: list[Entity]) -> list[Action] | None:
         """Тот же разбор фразы, но без выполнения: нужен проверке выученных правил."""
-        fast = fast_match(phrase, entities) if self._settings.fast else None
+        fast = fast_match(phrase, entities, self._settings.area_aliases) if self._settings.fast else None
         if fast:
             LOGGER.debug(
                 "шаблон (второй вход): «%s» -> %s",

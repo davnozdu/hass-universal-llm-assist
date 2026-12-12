@@ -23,6 +23,7 @@ from .const import (
     CONF_LOCAL_CONFIRM,
     CONF_LOCAL_FAST,
     CONF_LOCAL_FILTER,
+    CONF_AREA_ALIASES,
     CONF_LOCAL_MODEL_ENABLED,
     CONF_LOCAL_MODEL,
     CONF_LOCAL_TIMEOUT,
@@ -46,6 +47,7 @@ from .const import (
     LOCAL_TIMEOUT,
 )
 from .budget import clamp_budget
+from .fast_path import parse_area_aliases
 from .intent_agent import IntentSettings, LocalIntentHandler
 from .settings import merged_settings
 from . import local_llama
@@ -166,6 +168,7 @@ class UniversalLLMConversation(
                 float(settings.get(CONF_CONFIRM_WINDOW, CONFIRM_WINDOW)),
                 bool(settings.get(CONF_CONFIRM_LEARNED, True)),
                 bool(settings.get(CONF_LOCAL_FILTER, True)),
+                str(settings.get(CONF_AREA_ALIASES, "") or ""),
             )
             cached = _LOCAL_HANDLERS.get(self.entry.entry_id)
             handler = cached[0] if cached and cached[1] == key else None
@@ -183,6 +186,7 @@ class UniversalLLMConversation(
                         confirm_window=key[6],
                         confirm_learned=key[7],
                         filtered=key[8],
+                        area_aliases=parse_area_aliases(key[9]),
                     ),
                     learned=await async_get_learned(self.hass),
                     on_learned=lambda: async_save_learned(self.hass),

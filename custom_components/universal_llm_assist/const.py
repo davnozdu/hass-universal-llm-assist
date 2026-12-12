@@ -31,6 +31,7 @@ CONF_LOCAL_FAST = "local_intent_fast"
 # Служебные поля (config/diagnostic), дубли медиаплееров OwnTone и датчики, кроме
 # температуры, влажности и CO2, в промпт не попадают — список короче, ошибок меньше.
 CONF_LOCAL_FILTER = "local_only_controllable"
+CONF_AREA_ALIASES = "local_area_aliases"
 # Второй этап — маленькая локальная модель. Выключенный этап не поднимает
 # llama-server вовсе: фраза идёт в кэш команд или сразу в облако.
 CONF_LOCAL_MODEL_ENABLED = "local_intent_model_enabled"

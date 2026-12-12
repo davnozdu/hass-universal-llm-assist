@@ -45,6 +45,7 @@ from .const import (
     CONF_LOCAL_CONFIRM,
     CONF_LOCAL_FAST,
     CONF_LOCAL_FILTER,
+    CONF_AREA_ALIASES,
     CONF_LOCAL_MODEL_ENABLED,
     CONF_LOCAL_MODEL,
     CONF_LOCAL_TIMEOUT,
@@ -388,6 +389,26 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
             description_placeholders={"current": "включён" if current else "выключен"},
         )
 
+    async def async_step_local_areas(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Синонимы комнат: «зал = Гостиная» строкой на пару."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="", data={**self._settings, **user_input}
+            )
+        current = str(self._settings.get(CONF_AREA_ALIASES, "") or "")
+        return self.async_show_form(
+            step_id="local_areas",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(CONF_AREA_ALIASES, default=current): TextSelector(
+                        TextSelectorConfig(multiline=True)
+                    ),
+                }
+            ),
+        )
+
     async def async_step_local_filter(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -506,6 +527,7 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
                 "local_voice",
                 "local_fast",
                 "local_filter",
+                "local_areas",
                 "local_model_enabled",
                 "local_confirm",
                 "local_confirm_learned",

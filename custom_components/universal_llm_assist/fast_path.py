@@ -921,11 +921,57 @@ def drop_mass(actions: Sequence[Action], phrase: str) -> list[Action]:
     return kept
 
 
-def match(phrase: str, entities: Sequence[Entity]) -> list[Action] | None:
+def parse_area_aliases(raw: str | None) -> dict[str, str]:
+    """«зал = Гостиная» по строке -> {'зал': 'Гостиная'}.
+
+    Нужно ровно для случая «одна комната, два названия»: зона в реестре называется
+    «Гостиная», а человек говорит «в зале». И наоборот — когда это правда разные
+    комнаты, список пуст и ничего не склеивается само.
+    """
+    result: dict[str, str] = {}
+    for line in str(raw or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        word, _, area = line.partition("=")
+        word = normalize(word)
+        area = area.strip()
+        if len(word) >= 3 and area:
+            result[word] = area
+    return result
+
+
+def apply_area_aliases(text: str, aliases: dict[str, str]) -> str:
+    """Заменить слово-синоним на корень зоны: «в зале» -> «в гостин».
+
+    Корень, а не полное имя: «в гостиной», «гостиная», «из гостиной» — одно и то же
+    место, и `room_hit`/`names_place` ищут именно корень.
+    """
+    if not aliases:
+        return text
+    words = []
+    for word in text.split():
+        target = None
+        for alias, area in aliases.items():
+            if word.startswith(alias) and len(word) <= len(alias) + 3:
+                target = area
+                break
+        if target is None:
+            words.append(word)
+            continue
+        root = normalize(target).rstrip("аяыио")
+        words.append(root if len(root) >= 3 else word)
+    return " ".join(words)
+
+
+def match(
+    phrase: str, entities: Sequence[Entity], aliases: dict[str, str] | None = None
+) -> list[Action] | None:
     """Вернуть действия, если фраза разбирается шаблоном. Иначе None -> модель."""
     text = normalize(phrase)
     if not text:
         return None
+    text = apply_area_aliases(text, aliases or {})
     places = place_words(text)
     if len(places) == 1:
         places = places + implied_places(text, entities, places)

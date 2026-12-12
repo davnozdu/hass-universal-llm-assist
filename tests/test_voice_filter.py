@@ -244,6 +244,42 @@ class DuplicateCollapseTests(unittest.TestCase):
         self.assertEqual([row["entity_id"] for row in kept], ["media_player.sony_xr_65a90j"])
 
 
+class AreaAliasTests(unittest.TestCase):
+    def test_parses_pairs(self):
+        parsed = fast_path.parse_area_aliases("зал = Гостиная\n\n# служебное\nсалон = Зал")
+        self.assertEqual(parsed, {"зал": "Гостиная", "салон": "Зал"})
+
+    def test_ignores_broken_lines(self):
+        self.assertEqual(fast_path.parse_area_aliases("зал -> Гостиная\n= Зал\nзал ="), {})
+
+    def test_rewrites_place_word_to_area_root(self):
+        text = fast_path.apply_area_aliases("какая температура в зале", {"зал": "Гостиная"})
+        self.assertEqual(text, "какая температура в гостин")
+
+    def test_alias_points_sensor_to_other_area(self):
+        # Зона называется «Гостиная», а человек говорит «зал»: синоним находит датчик.
+        entities = [
+            intents.Entity("sensor.kukhnia_temperature", "Кухня Температура", "Кухня", "sensor"),
+            intents.Entity("sensor.zal_temperature", "Гостиная Температура", "Гостиная", "sensor"),
+        ]
+        found = fast_path.pick_sensor(
+            fast_path.apply_area_aliases(
+                fast_path.normalize("какая температура в зале"), {"зал": "Гостиная"}
+            ),
+            entities,
+        )
+        self.assertEqual(found.entity_id, "sensor.zal_temperature")
+
+    def test_no_alias_keeps_original_meaning(self):
+        # В доме зал и гостиная разные: без синонима ничего не склеивается.
+        entities = [
+            intents.Entity("sensor.zal_temperature", "Зал Температура", "Зал", "sensor"),
+            intents.Entity("sensor.gostinaia_temperature", "Гостиная Температура", "Гостиная", "sensor"),
+        ]
+        found = fast_path.pick_sensor(fast_path.normalize("какая температура в зале"), entities)
+        self.assertEqual(found.entity_id, "sensor.zal_temperature")
+
+
 class LearnedEntityIdsTests(unittest.TestCase):
     def test_collects_entities_from_rules(self):
         found = _rules().entity_ids()
