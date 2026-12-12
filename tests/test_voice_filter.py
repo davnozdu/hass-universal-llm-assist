@@ -280,6 +280,36 @@ class AreaAliasTests(unittest.TestCase):
         self.assertEqual(found.entity_id, "sensor.zal_temperature")
 
 
+class ScriptMatchTests(unittest.TestCase):
+    """Сценарии по имени: синоним комнаты не должен ломать название канала."""
+
+    def setUp(self):
+        self.entities = [
+            intents.Entity("script.google_zal_24", "Москва 24 в зале", None, "script"),
+            intents.Entity("script.google_spalnya_24", "Google spalnya Москва 24", None, "script"),
+            intents.Entity("script.sunrise_effect", "Sunrise Effect", None, "script"),
+            intents.Entity("light.svet_kukhnia", "Свет кухня", "Кухня", "light"),
+        ]
+
+    def test_script_name_survives_area_alias(self):
+        # «зал» — синоним «Гостиной», но в названии канала стоит «в зале»: шаблон
+        # обязан попробовать исходную фразу, иначе канал не находится.
+        action = fast_path.match(
+            fast_path.normalize("включи москва 24 в зале"), self.entities, {"зал": "Гостиная"}
+        )
+        self.assertEqual(action[0].arguments["script_id"], "script.google_zal_24")
+
+    def test_sunrise_is_not_a_light_command(self):
+        # «рассвет» содержит «свет», но это сценарий, а не команда включить свет.
+        action = fast_path.match(fast_path.normalize("запусти рассвет"), self.entities)
+        self.assertEqual(action[0].arguments["script_id"], "script.sunrise_effect")
+
+    def test_light_word_still_works(self):
+        self.assertTrue(fast_path.mentions_light("включи свет"))
+        self.assertTrue(fast_path.mentions_light("выключи весь свет"))
+        self.assertFalse(fast_path.mentions_light("запусти рассвет"))
+
+
 class LearnedEntityIdsTests(unittest.TestCase):
     def test_collects_entities_from_rules(self):
         found = _rules().entity_ids()

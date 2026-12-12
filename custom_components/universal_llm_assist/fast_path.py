@@ -964,6 +964,73 @@ def apply_area_aliases(text: str, aliases: dict[str, str]) -> str:
     return " ".join(words)
 
 
+def _match_script(
+    text: str, scripts: Sequence[Entity], entities: Sequence[Entity]
+) -> list[Action] | None:
+    """Сценарий по названию: «включи Москва 24 в зале» -> script.google_zal_24.
+
+    Отдельной функцией, потому что фразу приходится пробовать дважды: синонимы
+    комнат переписывают «в зале» в «в гостиной», а в названии канала стоит «в зале».
+    """
+    places = place_words(text)
+    named = {
+        word
+        for word in set(text.split())
+        - set(places)
+        - FILLER
+        - set(GENERIC)
+        - set(ACTION_FORMS)
+        - set(SCRIPT_VERBS)
+        if len(word) >= 3 and not word.isdigit()
+    }
+    covering = [entity for entity in scripts if named and explained_tokens(entity, named) >= named]
+    if covering and places:
+        in_place = [entity for entity in covering if all(names_place(entity, place) for place in places)]
+        if in_place:
+            covering = in_place
+    digits = {word for word in set(text.split()) if word.isdigit()}
+    if len(covering) > 1 and digits:
+        # «Москва 24 в зале» и «Москва 1 в зале» — номер канала и есть примета.
+        by_number = [entity for entity in covering if all(item in entity.name for item in digits)]
+        if len(by_number) == 1:
+            covering = by_number
+    # Сценарий не должен спорить с прибором: «включи ленту в зале» — это лента,
+    # а не сценарий «Выключить ленты». И обратный глагол в названии сценария
+    # не наш: на «включи» нельзя запускать «Выключить ...».
+    wants_off = any(word in text for word in OFF_WORDS)
+    wants_on = any(word in text for word in ON_WORDS)
+
+    def verb_fits(entity: Entity) -> bool:
+        name = normalize(entity.name)
+        if wants_off and any(word in name for word in ON_WORDS):
+            return False
+        return not (wants_on and any(word in name for word in OFF_WORDS))
+
+    covering = [entity for entity in covering if verb_fits(entity)]
+    # Прибор, который объясняет те же слова и стоит в той же комнате, сильнее сценария.
+    device_twin = [
+        entity
+        for entity in entities
+        if entity.domain not in ("script", "scene")
+        and entity.domain in CONTROLLABLE
+        and named
+        and explained_tokens(entity, named) >= named
+        and (not places or all(names_place(entity, place) for place in places))
+    ]
+    if device_twin:
+        covering = []
+    if any(verb in text for verb in SCRIPT_VERBS) and covering:
+        return [Action("run_script", {"script_id": covering[0].entity_id})]
+    if not device_twin and len(covering) == 1:
+        return [Action("run_script", {"script_id": covering[0].entity_id})]
+    return None
+
+
+def mentions_light(text: str) -> bool:
+    """«свет» отдельным словом: «рассвет» — сценарий, а не команда включить свет."""
+    return any(word.rstrip("аеуоыи") == "свет" for word in text.split())
+
+
 def match(
     phrase: str, entities: Sequence[Entity], aliases: dict[str, str] | None = None
 ) -> list[Action] | None:
@@ -971,6 +1038,7 @@ def match(
     text = normalize(phrase)
     if not text:
         return None
+    original = text
     text = apply_area_aliases(text, aliases or {})
     places = place_words(text)
     if len(places) == 1:
@@ -1056,58 +1124,11 @@ def match(
     # а комната из предлога («в зале») отсекает соседний канал из другой комнаты.
     scripts = [entity for entity in entities if entity.domain == "script"]
     if scripts:
-        named = {
-            word
-            for word in set(text.split())
-            - set(place_words(text))
-            - FILLER
-            - set(GENERIC)
-            - set(ACTION_FORMS)
-            - set(SCRIPT_VERBS)
-            if len(word) >= 3 and not word.isdigit()
-        }
-        covering = [entity for entity in scripts if named and explained_tokens(entity, named) >= named]
-        if covering and places:
-            in_place = [
-                entity for entity in covering if all(names_place(entity, place) for place in places)
-            ]
-            if in_place:
-                covering = in_place
-        digits = {word for word in set(text.split()) if word.isdigit()}
-        if len(covering) > 1 and digits:
-            # «Москва 24 в зале» и «Москва 1 в зале» — номер канала и есть примета.
-            by_number = [entity for entity in covering if all(item in entity.name for item in digits)]
-            if len(by_number) == 1:
-                covering = by_number
-        # Сценарий не должен спорить с прибором: «включи ленту в зале» — это лента,
-        # а не сценарий «Выключить ленты». И обратный глагол в названии сценария
-        # не наш: на «включи» нельзя запускать «Выключить ...».
-        wants_off = any(word in text for word in OFF_WORDS)
-        wants_on = any(word in text for word in ON_WORDS)
-
-        def verb_fits(entity: Entity) -> bool:
-            name = normalize(entity.name)
-            if wants_off and any(word in name for word in ON_WORDS):
-                return False
-            return not (wants_on and any(word in name for word in OFF_WORDS))
-
-        covering = [entity for entity in covering if verb_fits(entity)]
-        # Прибор, который объясняет те же слова и стоит в той же комнате, сильнее сценария.
-        device_twin = [
-            entity
-            for entity in entities
-            if entity.domain not in ("script", "scene")
-            and entity.domain in CONTROLLABLE
-            and named
-            and explained_tokens(entity, named) >= named
-            and (not places or all(names_place(entity, place) for place in places))
-        ]
-        if device_twin:
-            covering = []
-        if any(verb in text for verb in SCRIPT_VERBS) and covering:
-            return [Action("run_script", {"script_id": covering[0].entity_id})]
-        if not device_twin and len(covering) == 1:
-            return [Action("run_script", {"script_id": covering[0].entity_id})]
+        action = _match_script(text, scripts, entities)
+        if action is None and original != text:
+            action = _match_script(original, scripts, entities)
+        if action is not None:
+            return action
 
     # Яркость: «яркость 30», «ярче», «тусклее на 20»
     if "ярк" in text or "процент" in text or any(word in text for word in UP_WORDS + DOWN_WORDS):
@@ -1206,14 +1227,14 @@ def match(
         return None
 
     # «выключи свет» без комнаты и без имени прибора — это весь дом, как в HA.
-    if "свет" in text and not place_words(text) and not device_tokens(text, entities):
+    if mentions_light(text) and not place_words(text) and not device_tokens(text, entities):
         arguments = {"entity_id": "all", "area": "дом", "domain": "light", "service": service}
         if delay:
             arguments["delay_min"] = delay
         return [Action("set_device_state", arguments)]
 
     # «выключи свет в зале» -> сначала ищем свет, потом что угодно
-    domain = "light" if "свет" in text else None
+    domain = "light" if mentions_light(text) else None
     target, tied = tie_candidates(text, entities, domain or "light")
     if target is None:
         # Не лампа: может, это телевизор, розетка или сценарий.
@@ -1248,7 +1269,7 @@ def match(
                 second_service = "turn_on"
             if second_service is None:
                 continue
-            second = pick(chunk, entities, "light" if "свет" in chunk else None)
+            second = pick(chunk, entities, "light" if mentions_light(chunk) else None)
             if second is not None and second.entity_id != target.entity_id:
                 actions.append(Action("set_device_state", {"entity_id": second.entity_id, "service": second_service}))
     return actions

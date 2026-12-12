@@ -217,6 +217,8 @@ class Entity:
     name: str
     area: str | None
     domain: str
+    # Что делает сценарий или сцена: «свет вкл: Свет кухня». Пусто у обычных устройств.
+    details: str = ""
 
     @property
     def kind(self) -> str:
@@ -268,8 +270,18 @@ def parse_calls(text: str) -> list[Action]:
 
 
 def describe_entities(entities: Iterable[Entity]) -> str:
-    """The device list the model grounds on: `name — entity_id`."""
-    return "; ".join(f"{item.name} — {item.entity_id}" for item in entities)
+    """The device list the model grounds on: `name — entity_id`.
+
+    У сценариев и сцен к имени добавляется подпись «что делает»: иначе модель
+    выбирает их только по названию и путает близкие («вечер» и «вечер кино»).
+    """
+    parts = []
+    for item in entities:
+        line = f"{item.name} — {item.entity_id}"
+        if item.details:
+            line += f" ({item.details})"
+        parts.append(line)
+    return "; ".join(parts)
 
 
 def area_names(entities: Iterable[Entity]) -> list[str]:

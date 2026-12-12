@@ -26,6 +26,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_call_later
 
 from .budget import Deadline
+from . import catalog
 from .fast_path import choose as fast_choose
 from .confirm import (
     is_affirmation,
@@ -839,7 +840,7 @@ class LocalIntentHandler:
         # Канал надо назвать: «Запустил сценарий» ничего не говорит о том, что включилось.
         state = self.hass.states.get(script_id)
         name = (state.attributes.get("friendly_name") if state is not None else None) or ""
-        return f"Включил {name}." if name else "Запустил сценарий."
+        return f"Включил {name}.{self._offline_note(script_id)}" if name else f"Запустил сценарий.{self._offline_note(script_id)}"
 
     async def _scene(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> str:
         scene_id = arguments.get("scene_id", "")
@@ -848,7 +849,25 @@ class LocalIntentHandler:
         await self.hass.services.async_call(
             "scene", "turn_on", {ATTR_ENTITY_ID: scene_id}, blocking=True
         )
-        return "Включил сцену."
+        state = self.hass.states.get(scene_id)
+        name = (state.attributes.get("friendly_name") if state is not None else None) or ""
+        head = f"Включил сцену {name}." if name else "Включил сцену."
+        return head + self._offline_note(scene_id)
+
+    def _offline_note(self, entity_id: str) -> str:
+        """Честная оговорка: если что-то из сценария сейчас без связи, сказать об этом.
+
+        «Готово» на сценарий, половина которого недоступна, — обман: датчик движения
+        в туалете тому примером.
+        """
+        dead = []
+        for target in catalog.target_ids(self.hass, entity_id)[:12]:
+            state = self.hass.states.get(target)
+            if state is not None and state.state in ("unavailable", "unknown"):
+                dead.append(target.split(".", 1)[-1].replace("_", " "))
+        if not dead:
+            return ""
+        return " Нет связи: " + ", ".join(dead[:3]) + "."
 
 
 DOMAIN_PRIORITY = {
@@ -864,6 +883,13 @@ DOMAIN_PRIORITY = {
 # Последняя страховка: если в доме окажется больше устройств, чем влезает в контекст,
 # список режется по приоритету и это пишется в журнал. Обычно не срабатывает.
 MAX_ENTITIES = 800
+
+
+def _last_used(state: Any) -> float:
+    """Когда сценарий запускали в последний раз — чтобы свежие стояли выше в списке."""
+    moment = (state.attributes or {}).get("last_triggered")
+    stamp = getattr(moment, "timestamp", None)
+    return float(stamp()) if callable(stamp) else 0.0
 
 
 def entities_of(
@@ -915,6 +941,11 @@ def entities_of(
         area = areas.async_get_area(area_id) if area_id else None
         area_name = area.name if area is not None else None
         registry_name = entry.name if entry is not None else None
+        # Сценарий и сцена видны модели по имени, но «включи вечер» угадывается только
+        # если рядом с именем написано, что именно оно делает. Разбор — один раз здесь.
+        details = ""
+        if state.domain in ("script", "scene"):
+            details = catalog.details(hass, state.entity_id)
         rows.append(
             {
                 "entity_id": state.entity_id,
@@ -923,6 +954,8 @@ def entities_of(
                 "domain": state.domain,
                 "state": state.state,
                 "device_class": state.attributes.get("device_class"),
+                "details": details,
+                "used": _last_used(state),
             }
         )
     if filtered:
@@ -934,8 +967,18 @@ def entities_of(
             name=row["name"],
             area=row["area"],
             domain=row["domain"],
+            details=row.get("details") or "",
         )
         for row in rows
     ]
-    result.sort(key=lambda item: (DOMAIN_PRIORITY.get(item.domain, 9), item.area or "", item.entity_id))
+    used = {row["entity_id"]: row.get("used") or 0.0 for row in rows}
+    # Сценарии — по свежести запуска: давно не использованные уходят вниз списка.
+    result.sort(
+        key=lambda item: (
+            DOMAIN_PRIORITY.get(item.domain, 9),
+            -used.get(item.entity_id, 0.0) if item.domain == "script" else 0.0,
+            item.area or "",
+            item.entity_id,
+        )
+    )
     return result[:MAX_ENTITIES]
