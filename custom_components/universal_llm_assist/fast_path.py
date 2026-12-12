@@ -810,8 +810,10 @@ def sensor_kinds(text: str) -> list[str]:
 def pick_sensor(text: str, entities: Sequence[Entity]) -> Entity | None:
     """Датчик под вопрос: «какая влажность в спальне» не должен попадать в датчик дыма.
 
-    Комната из фразы — жёсткое условие. Если в названной комнате нужного измерения нет,
-    честнее промолчать, чем ответить про температуру системы на NAS или увлажнитель.
+    Комната из фразы — жёсткое условие, и проверяется она до техники. В доме бывает,
+    что единственный живой датчик комнаты живёт в увлажнителе («Увлажнитель Зал» в
+    зоне «Гостиная»): тогда он и есть датчик этой комнаты, иначе вопрос остаётся без
+    ответа при работающем приборе на столе.
     """
     wanted = sensor_kinds(text)
     places = place_words(text)
@@ -822,8 +824,23 @@ def pick_sensor(text: str, entities: Sequence[Entity]) -> Entity | None:
         if entity.domain == "sensor"
         and (not wanted or any(kind in f"{entity.entity_id} {entity.name}".lower() for kind in wanted))
     ]
+    if places or rooms:
+        # Комната обычно есть в названии («Спальня Температура»), а поле area у таких
+        # датчиков пустое — тогда решает название. Зона прибора из реестра — второй путь.
+        named = [
+            entity for entity in candidates if places and all(names_place(entity, place) for place in places)
+        ]
+        in_room = [entity for entity in candidates if rooms and entity.area in rooms]
+        room_set = named or in_room
+        if room_set:
+            candidates = room_set
+        elif mentions_place(text):
+            # Фраза называет место, но такой комнаты в доме нет: отвечать датчиком
+            # без комнаты (температура системы NAS) — это выдумка.
+            return None
     # Датчик увлажнителя — это датчик увлажнителя, а не комнаты: «какая температура
     # в спальне» спрашивает про спальню, пока об увлажнителе не сказали словами.
+    # Но если в комнате кроме него датчиков нет, отказываться не от чего.
     if not wants_appliance(text):
         kept = [entity for entity in candidates if not names_appliance(entity)]
         if kept:
@@ -832,26 +849,6 @@ def pick_sensor(text: str, entities: Sequence[Entity]) -> Entity | None:
     # даже если сервер физически стоит на кухне. Спрашивают о ней только словами.
     if not any(word in text for word in ("nas", "систем", "сервер", "желез")):
         candidates = [entity for entity in candidates if not names_host_metric(entity)]
-    if places:
-        # Комната обычно есть в названии («Спальня Температура»), а поле area у таких
-        # датчиков пустое — тогда решает название, иначе ответ уедет к увлажнителю.
-        named = [entity for entity in candidates if all(names_place(entity, place) for place in places)]
-        if named:
-            candidates = named
-        else:
-            in_room = [entity for entity in candidates if rooms and entity.area in rooms]
-            if not in_room:
-                return None
-            candidates = in_room
-    elif rooms:
-        in_room = [entity for entity in candidates if entity.area in rooms]
-        if not in_room:
-            return None
-        candidates = in_room
-    elif mentions_place(text) and any(entity.area for entity in candidates):
-        # Фраза называет место, но такой комнаты в доме нет: отвечать датчиком
-        # без комнаты (температура системы NAS) — это выдумка.
-        return None
     best = None
     best_score = 0
     for entity in candidates:

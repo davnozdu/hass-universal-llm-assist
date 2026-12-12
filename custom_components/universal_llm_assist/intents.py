@@ -11,7 +11,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Sequence, Set as AbstractSet
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
@@ -126,6 +126,50 @@ def usable_for_voice(
     if domain == "sensor" and device_class not in SENSOR_KINDS:
         return False
     return True
+
+
+NUMBER_STATES = ("unavailable", "unknown")
+
+
+def is_dead(state: str | None) -> bool:
+    """Сущность без данных: спрашивать её бессмысленно."""
+    return state in NUMBER_STATES
+
+
+def collapse_duplicates(
+    items: Sequence[dict[str, Any]], keep: AbstractSet[str] | None = None
+) -> list[dict[str, Any]]:
+    """Одна строка на прибор вместо нескольких с одинаковым смыслом.
+
+    В доме один и тот же датчик приходит из двух интеграций: родной BLE и дубль от
+    увлажнителя с тем же именем «Зал Температура». Модель по имени берёт первый
+    попавшийся и попадает на выключенный. Из группы остаётся один: работающий, с
+    самым коротким entity_id (он же «родной»). Группа для датчиков — комната плюс
+    тип измерения (температура, влажность), для приборов — комната плюс имя.
+    Сущности из выученных команд не выбрасываются никогда — иначе правило осиротеет.
+    """
+    keep = keep or frozenset()
+    groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for item in items:
+        if item["domain"] == "sensor":
+            kind = str(item.get("device_class") or "")
+        else:
+            kind = item["name"].strip().lower()
+        groups.setdefault((item["domain"], kind, item.get("area") or ""), []).append(item)
+
+    result: list[dict[str, Any]] = []
+    for group in groups.values():
+        pinned = [item for item in group if item["entity_id"] in keep]
+        if pinned:
+            # Выученная команда держит свою сущность: дубли к ней не добавляем.
+            result.extend(pinned)
+            continue
+        if len(group) == 1:
+            result.extend(group)
+            continue
+        group.sort(key=lambda item: (is_dead(item.get("state")), len(item["entity_id"]), item["entity_id"]))
+        result.append(group[0])
+    return result
 
 # Локальная модель вызывает инструменты, но не умеет говорить: на выполненную
 # команду отвечаем коротко и честно, вместо сочинённой фразы.

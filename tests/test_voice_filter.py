@@ -24,6 +24,34 @@ def _load(name: str, filename: str):
 
 intents = _load("intents", "intents.py")
 learned = _load("learned", "learned.py")
+fast_path = _load("fast_path", "fast_path.py")
+
+
+class SensorQuestionTests(unittest.TestCase):
+    """Вопрос о датчике: комната решает раньше техники."""
+
+    ENTITIES = [
+        intents.Entity("sensor.zal_temperature", "Mi Temperature and Humidity Monitor", "Зал", "sensor"),
+        intents.Entity("sensor.zal_temperature_2", "Увлажнитель Зал Temperature", "Гостиная", "sensor"),
+        intents.Entity("sensor.zal_humidity_2", "Увлажнитель Зал Humidity", "Гостиная", "sensor"),
+        intents.Entity("sensor.spalnia_temperature", "Спальня Температура", None, "sensor"),
+    ]
+
+    def test_room_area_beats_appliance_rule(self):
+        # В «Гостиной» живёт только датчик увлажнителя — он и отвечает за комнату.
+        found = fast_path.pick_sensor("какая температура в гостиной", self.ENTITIES)
+        self.assertEqual(found.entity_id, "sensor.zal_temperature_2")
+
+    def test_room_in_name_still_wins(self):
+        found = fast_path.pick_sensor("какая температура в спальне", self.ENTITIES)
+        self.assertEqual(found.entity_id, "sensor.spalnia_temperature")
+
+    def test_humidity_question_takes_humidity_sensor(self):
+        found = fast_path.pick_sensor("какая влажность в гостиной", self.ENTITIES)
+        self.assertEqual(found.entity_id, "sensor.zal_humidity_2")
+
+    def test_unknown_room_gives_nothing(self):
+        self.assertIsNone(fast_path.pick_sensor("какая температура в бане", self.ENTITIES))
 
 
 class VoiceFilterTests(unittest.TestCase):
@@ -135,6 +163,85 @@ def _rules():
             },
         }
     )
+
+
+class DuplicateCollapseTests(unittest.TestCase):
+    def item(self, entity_id, name, area, domain="sensor", state="21", kind="temperature"):
+        return {
+            "entity_id": entity_id,
+            "name": name,
+            "area": area,
+            "domain": domain,
+            "state": state,
+            "device_class": kind if domain == "sensor" else None,
+        }
+
+    def test_same_name_keeps_working_one(self):
+        # Родной BLE-датчик выключен, дубль от увлажнителя работает.
+        rows = [
+            self.item("sensor.zal_temperature", "Зал Температура", "Зал", state="unavailable"),
+            self.item("sensor.zal_temperature_2", "Зал Температура", "Зал", state="21"),
+        ]
+        kept = intents.collapse_duplicates(rows)
+        self.assertEqual([row["entity_id"] for row in kept], ["sensor.zal_temperature_2"])
+
+    def test_both_working_keeps_original(self):
+        rows = [
+            self.item("sensor.zal_temperature_2", "Зал Температура", "Зал", state="21"),
+            self.item("sensor.zal_temperature", "Зал Температура", "Зал", state="22"),
+        ]
+        kept = intents.collapse_duplicates(rows)
+        self.assertEqual([row["entity_id"] for row in kept], ["sensor.zal_temperature"])
+
+    def test_different_rooms_are_not_duplicates(self):
+        rows = [
+            self.item("sensor.zal_temperature", "Температура", "Зал"),
+            self.item("sensor.spalnia_temperature", "Температура", "Спальня"),
+        ]
+        kept = intents.collapse_duplicates(rows)
+        self.assertEqual(len(kept), 2)
+
+    def test_different_kinds_are_not_duplicates(self):
+        # Температура и влажность одной комнаты — разные датчики.
+        rows = [
+            self.item("sensor.zal_temperature", "Зал Температура", "Зал", kind="temperature"),
+            self.item("sensor.zal_humidity", "Зал Влажность", "Зал", kind="humidity"),
+        ]
+        kept = intents.collapse_duplicates(rows)
+        self.assertEqual(len(kept), 2)
+
+    def test_same_kind_and_room_collapses_even_with_other_names(self):
+        # Имена разные («Зал Температура» и «Увлажнитель Зал»), смысл один: температура в зале.
+        rows = [
+            self.item("sensor.zal_temperature", "Зал Температура", "Зал", state="unavailable"),
+            self.item("sensor.zal_temperature_2", "Увлажнитель Зал", "Зал", state="21"),
+        ]
+        kept = intents.collapse_duplicates(rows)
+        self.assertEqual([row["entity_id"] for row in kept], ["sensor.zal_temperature_2"])
+
+    def test_dead_sensor_without_duplicate_stays(self):
+        # Единственный датчик комнаты выключен: пусть модель честно скажет «нет данных».
+        rows = [self.item("sensor.spalnia_temperature", "Спальня Температура", "Спальня", state="unavailable")]
+        kept = intents.collapse_duplicates(rows)
+        self.assertEqual(len(kept), 1)
+
+    def test_learned_entity_survives(self):
+        # Выученная команда смотрит на выключенный датчик — он обязан остаться.
+        rows = [
+            self.item("sensor.zal_temperature", "Зал Температура", "Зал", state="unavailable"),
+            self.item("sensor.zal_temperature_2", "Зал Температура", "Зал", state="21"),
+        ]
+        kept = intents.collapse_duplicates(rows, {"sensor.zal_temperature"})
+        self.assertEqual([row["entity_id"] for row in kept], ["sensor.zal_temperature"])
+
+    def test_media_player_duplicates_collapse(self):
+        rows = [
+            self.item("media_player.sony_xr_65a90j", "SONY XR-65A90J", "Зал", domain="media_player"),
+            self.item("media_player.sony_xr_65a90j_2", "SONY XR-65A90J", "Зал", domain="media_player"),
+            self.item("media_player.sony_xr_65a90j_3", "SONY XR-65A90J", "Зал", domain="media_player"),
+        ]
+        kept = intents.collapse_duplicates(rows)
+        self.assertEqual([row["entity_id"] for row in kept], ["media_player.sony_xr_65a90j"])
 
 
 class LearnedEntityIdsTests(unittest.TestCase):

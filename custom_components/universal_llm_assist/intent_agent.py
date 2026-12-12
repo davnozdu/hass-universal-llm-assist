@@ -50,6 +50,7 @@ from .intents import (
     DOMAINS,
     is_service_sensor,
     usable_for_voice,
+    collapse_duplicates,
     MEDIA_SERVICES,
     SERVICES,
     Action,
@@ -879,7 +880,7 @@ def entities_of(
     devices = dr.async_get(hass)
     registry = er.async_get(hass)
     keep_set = keep or set()
-    result: list[Entity] = []
+    rows: list[dict[str, Any]] = []
     for state in hass.states.async_all(DOMAINS):
         if state.domain not in DOMAINS:
             continue
@@ -913,13 +914,27 @@ def entities_of(
         area = areas.async_get_area(area_id) if area_id else None
         area_name = area.name if area is not None else None
         registry_name = entry.name if entry is not None else None
-        result.append(
-            Entity(
-                entity_id=state.entity_id,
-                name=registry_name or state.attributes.get("friendly_name") or state.entity_id,
-                area=area_name,
-                domain=state.domain,
-            )
+        rows.append(
+            {
+                "entity_id": state.entity_id,
+                "name": registry_name or state.attributes.get("friendly_name") or state.entity_id,
+                "area": area_name,
+                "domain": state.domain,
+                "state": state.state,
+                "device_class": state.attributes.get("device_class"),
+            }
         )
+    if filtered:
+        # Один прибор — одна строка: дубли из двух интеграций модель путает по имени.
+        rows = collapse_duplicates(rows, keep_set)
+    result = [
+        Entity(
+            entity_id=row["entity_id"],
+            name=row["name"],
+            area=row["area"],
+            domain=row["domain"],
+        )
+        for row in rows
+    ]
     result.sort(key=lambda item: (DOMAIN_PRIORITY.get(item.domain, 9), item.area or "", item.entity_id))
     return result[:MAX_ENTITIES]
