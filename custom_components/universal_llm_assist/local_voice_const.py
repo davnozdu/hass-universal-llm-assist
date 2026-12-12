@@ -67,9 +67,8 @@ MODEL_TTS = ModelFile(
 )
 MODEL_INTENT = ModelFile(
     "functiongemma-ha-ru-q8_0.gguf",
-    # Обученная на реальных устройствах модель (ночной прогон). Архив на models-v1 появится позже,
-    # и проверка ниже пропускает скачивание, если хэш распакованной модели совпал.
-    "",
+    # Обученная на реальных устройствах модель: лежит архивом рядом с моделями речи.
+    "19ff04e7c49dede793def46f8a026a4e74b139a02ebbfbbc19c51266e96e036f",
     "1356a5592c8944a2f244ad6d881ffa49435ae7dc020d08eac27d76b1baa1ddab",
 )
 MODELS = (MODEL_ASR, MODEL_VAD, MODEL_TTS)

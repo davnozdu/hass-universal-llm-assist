@@ -395,7 +395,8 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
             return self.async_create_entry(
                 title="", data={**self._settings, **user_input}
             )
-        current = self._settings.get(CONF_LOCAL_CONFIRM, False)
+        # Практика: пока помощник учится, команду надо проверять вручную — по умолчанию спрашиваем.
+        current = self._settings.get(CONF_LOCAL_CONFIRM, True)
         return self.async_show_form(
             step_id="local_confirm",
             data_schema=vol.Schema(

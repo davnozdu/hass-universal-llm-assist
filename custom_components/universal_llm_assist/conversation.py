@@ -161,7 +161,7 @@ class UniversalLLMConversation(
                 bool(settings.get(CONF_LOCAL_FAST, True)),
                 bool(settings.get(CONF_LOCAL_MODEL_ENABLED, True)),
                 clamp_budget(settings.get(CONF_LOCAL_BUDGET, LOCAL_BUDGET)),
-                bool(settings.get(CONF_LOCAL_CONFIRM, False)),
+                bool(settings.get(CONF_LOCAL_CONFIRM, True)),
                 float(settings.get(CONF_CONFIRM_WINDOW, CONFIRM_WINDOW)),
                 bool(settings.get(CONF_CONFIRM_LEARNED, True)),
             )
