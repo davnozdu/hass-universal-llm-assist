@@ -8,8 +8,12 @@
 
 Запуск (при --apply Home Assistant должен быть остановлен):
 
-    python tools/areas_report.py --config /config            # только отчёт
-    python tools/areas_report.py --config /config --apply    # проставить зоны
+    python tools/areas_report.py --config /config                       # только отчёт
+    python tools/areas_report.py --config /config --apply               # проставить точные
+    python tools/areas_report.py --config /config --apply --with-links   # и подсказки по связям
+
+Если по имени комната не находится, скрипт смотрит на связи: соседние сущности того же
+прибора, прибор с таким же названием, похожее имя у уже размещённой сущности.
 
 Правило: зону ставим прибору, если у прибора её нет, — тогда её унаследуют все его
 сущности; иначе пишем в саму сущность. Бэкап реестров делается всегда при --apply.
@@ -55,6 +59,13 @@ SERVICE_WORDS = (
     "device_temperature",
     "connection",
     "owntone",
+    "backup",
+    "message",
+    "interval",
+    "volume",
+    "route",
+    "next",
+    "scheduled",
 )
 SERVICE_CATEGORIES = ("config", "diagnostic")
 SERVICE_DOMAINS = (
@@ -92,8 +103,50 @@ SERVICE_DOMAINS = (
     "notify",
     "tag",
     "ai_task",
+    "todo",
+    "calendar",
 )
 MIN_ROOT = 3
+SUFFIX = re.compile(r"_\d+$")
+# Общие слова: по ним комнату не угадываем, они есть у половины дома.
+GENERIC_WORDS = (
+    "light",
+    "lamp",
+    "svet",
+    "sensor",
+    "switch",
+    "media",
+    "player",
+    "pleer",
+    "nightlight",
+    "nochni",
+    "power",
+    "pitanie",
+    "button",
+    "outlet",
+    "rozetka",
+    "plug",
+    "smoke",
+    "dym",
+    "temperature",
+    "humidity",
+    "vlazhnost",
+    "battery",
+    "monitor",
+    "clock",
+    "indicator",
+    "status",
+    "level",
+    "state",
+    "value",
+    "device",
+    "main",
+    "состояние",
+    "sostoyanie",
+    "sostoyaniye",
+    "scheduled",
+    "next",
+)
 
 TRANSLIT = str.maketrans(
     {
@@ -200,12 +253,111 @@ def device_signals(device: dict | None) -> list[str]:
     )
 
 
-def propose(entities, devices, areas) -> tuple[list, list, list, list]:
-    """Разложить сущности без зоны на: готово, спорно, неясно, служебное."""
+GENERIC_ROOTS = {skeleton(word) for word in GENERIC_WORDS} - {""}
+
+
+def is_generic(root: str) -> bool:
+    """Общее слово: «ночник»/«nochni», «свет»/«svet» — комната по ним не угадывается."""
+    return any(len(generic) >= 3 and (root.startswith(generic) or generic.startswith(root)) for generic in GENERIC_ROOTS)
+
+
+def distinctive_signals(entity: dict) -> set[str]:
+    """Корни слов, по которым можно узнать комнату: без общих слов и хвостов _2.
+
+    Годятся только корни из трёх и более букв: «zl», «4d», «35l» совпадают случайно и
+    тянут сущность в чужую комнату.
+    """
+    slug = SUFFIX.sub("", (entity.get("entity_id") or "").split(".", 1)[-1])
+    roots = {
+        skeleton(word)
+        for word in words_of(
+            entity.get("name") or "",
+            entity.get("original_name") or "",
+            slug,
+        )
+    }
+    return {
+        root
+        for root in roots
+        if root[:1].isalpha() and sum(char.isalpha() for char in root) >= 3 and not is_generic(root)
+    }
+
+
+def placed_map(entities, devices) -> dict[str, str]:
+    """Кто уже в зоне: сама сущность или её прибор."""
+    device_areas = {device["id"]: device.get("area_id") for device in devices}
+    result: dict[str, str] = {}
+    for entity in entities:
+        if entity.get("disabled_by"):
+            continue
+        area_id = entity.get("area_id") or device_areas.get(entity.get("device_id"))
+        if area_id:
+            result[entity["entity_id"]] = area_id
+    return result
+
+
+def device_name_map(devices) -> dict[str, str]:
+    """Корни названий приборов, у которых есть зона: слово из имени -> зона."""
+    result: dict[str, str] = {}
+    for device in devices:
+        if not device.get("area_id") or device.get("disabled_by"):
+            continue
+        for word in words_of(device.get("name_by_user") or "", device.get("name") or ""):
+            root = skeleton(word)
+            if len(root) >= MIN_ROOT:
+                result.setdefault(root, device["area_id"])
+    return result
+
+
+def by_device(entity: dict, placed: dict[str, str], entity_device: dict[str, str]) -> str | None:
+    """У соседа по прибору зона есть — берём её."""
+    device_id = entity.get("device_id")
+    if not device_id:
+        return None
+    for other_id, other_device in entity_device.items():
+        if other_device != device_id or other_id == entity["entity_id"]:
+            continue
+        area_id = placed.get(other_id)
+        if area_id:
+            return area_id
+    return None
+
+
+def by_device_name(entity: dict, device_names: dict[str, str]) -> str | None:
+    """Имя сущности совпало с названием прибора, у которого есть зона."""
+    hits = {device_names[root] for root in distinctive_signals(entity) if root in device_names}
+    return hits.pop() if len(hits) == 1 else None
+
+
+def by_similar_entity(entity: dict, placed: dict[str, str], entities_by_id) -> tuple[str, str] | None:
+    """Имя похоже на уже размещённую сущность: «Телевизор» и «Телевизор в гостиной»."""
+    signals = distinctive_signals(entity)
+    if not signals:
+        return None
+    areas_hit: dict[str, str] = {}
+    for entity_id, area_id in placed.items():
+        other = entities_by_id.get(entity_id)
+        if other is None:
+            continue
+        if signals & distinctive_signals(other):
+            areas_hit.setdefault(area_id, entity_id)
+    if len(areas_hit) == 1:
+        area_id, source = areas_hit.popitem()
+        return area_id, f"похоже на {source}"
+    return None
+
+
+def propose(entities, devices, areas) -> tuple[list, list, list, list, list]:
+    """Разложить бездомные сущности: готово, по связям, спорно, неясно, служебное."""
     index = area_index(areas)
     area_names = {area["id"]: area.get("name") or area["id"] for area in areas}
     devices_by_id = {device["id"]: device for device in devices}
+    entities_by_id = {entity["entity_id"]: entity for entity in entities}
+    entity_device = {entity["entity_id"]: entity.get("device_id") for entity in entities}
+    placed = placed_map(entities, devices)
+    device_names = device_name_map(devices)
     ready: list[tuple[dict, str]] = []
+    linked: list[tuple[dict, str, str]] = []
     ambiguous: list[tuple[dict, list[str]]] = []
     unknown: list[dict] = []
     service: list[dict] = []
@@ -234,18 +386,32 @@ def propose(entities, devices, areas) -> tuple[list, list, list, list]:
         ]
         if len(hits) == 1:
             ready.append((entity, hits[0]))
-        elif len(hits) > 1:
+            continue
+        if len(hits) > 1:
             ambiguous.append((entity, [area_names[item] for item in hits]))
-        else:
-            unknown.append(entity)
-    return ready, ambiguous, unknown, service
+            continue
+        area_id = by_device(entity, placed, entity_device)
+        reason = "по прибору"
+        if area_id is None:
+            area_id = by_device_name(entity, device_names)
+            reason = "по названию прибора"
+        if area_id is None:
+            similar = by_similar_entity(entity, placed, entities_by_id)
+            if similar is not None:
+                area_id, reason = similar
+        if area_id is not None:
+            linked.append((entity, area_id, reason))
+            continue
+        unknown.append(entity)
+    return ready, linked, ambiguous, unknown, service
 
 
-def report(ready, ambiguous, unknown, service, areas) -> None:
+def report(ready, linked, ambiguous, unknown, service, areas) -> None:
     names = {area["id"]: area.get("name") or area["id"] for area in areas}
-    print(f"готово к переносу: {len(ready)}")
+    print(f"готово к переносу (имя называет комнату): {len(ready)}")
+    print(f"подсказки по связям: {len(linked)}")
     print(f"спорно (подходит несколько зон): {len(ambiguous)}")
-    print(f"неясно (ни одна зона не совпала): {len(unknown)}")
+    print(f"неясно (ни зоны, ни связи): {len(unknown)}")
     print(f"служебное (зона не нужна): {len(service)}")
     print("\n«неясно» по доменам:", dict(Counter(e["entity_id"].split(".")[0] for e in unknown).most_common(10)))
 
@@ -259,6 +425,11 @@ def report(ready, ambiguous, unknown, service, areas) -> None:
             print(f"     {entity_id}")
         if len(items) > 6:
             print(f"     … ещё {len(items) - 6}")
+
+    if linked:
+        print("\nПОДСКАЗКИ ПО СВЯЗЯМ (ставятся только с --with-links)")
+        for entity, area_id, reason in linked:
+            print(f"  {entity['entity_id']:44} -> {names[area_id]:12} ({reason})")
 
     if ambiguous:
         print("\nСПОРНО — нужно решение глазами")
@@ -306,7 +477,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", default="/config", help="папка конфигурации Home Assistant")
     parser.add_argument("--apply", action="store_true", help="записать зоны в реестры (HASS должен быть остановлен)")
-    parser.add_argument("--csv", default="", help="куда сохранить полный список готовых к переносу")
+    parser.add_argument("--csv", default="", help="куда сохранить полный список переносов")
+    parser.add_argument(
+        "--skip",
+        action="append",
+        default=[],
+        help="не переносить сущности, в entity_id которых встречается подстрока (можно несколько)",
+    )
+    parser.add_argument(
+        "--with-links",
+        action="store_true",
+        help="записать и подсказки по связям, а не только точные совпадения",
+    )
     args = parser.parse_args(argv)
 
     storage = Path(args.config) / ".storage"
@@ -320,22 +502,33 @@ def main(argv: list[str] | None = None) -> int:
     devices = device_store["data"]["devices"]
     entities = entity_store["data"]["entities"]
 
-    ready, ambiguous, unknown, service = propose(entities, devices, areas)
-    report(ready, ambiguous, unknown, service, areas)
+    ready, linked, ambiguous, unknown, service = propose(entities, devices, areas)
+    report(ready, linked, ambiguous, unknown, service, areas)
+
+    assignments = list(ready)
+    if args.with_links:
+        assignments += [(entity, area_id) for entity, area_id, _ in linked]
+    for pattern in args.skip:
+        assignments = [item for item in assignments if pattern not in item[0]["entity_id"]]
 
     if args.csv:
         names = {area["id"]: area.get("name") or area["id"] for area in areas}
         with open(args.csv, "w", encoding="utf-8") as handle:
-            handle.write("entity_id,area\n")
+            handle.write("entity_id,area,reason\n")
             for entity, area_id in ready:
-                handle.write(f"{entity['entity_id']},{names[area_id]}\n")
+                handle.write(f"{entity['entity_id']},{names[area_id]},имя\n")
+            for entity, area_id, reason in linked:
+                handle.write(f"{entity['entity_id']},{names[area_id]},{reason}\n")
         print(f"\nполный список сохранён: {args.csv}")
 
     if not args.apply:
         print("\nэто только отчёт; чтобы записать зоны, запустите с --apply при остановленном HASS")
         return 0
 
-    apply(ready, devices, storage, device_store, entity_store)
+    if not assignments:
+        print("\nпереносить нечего")
+        return 0
+    apply(assignments, devices, storage, device_store, entity_store)
     return 0
 
 
