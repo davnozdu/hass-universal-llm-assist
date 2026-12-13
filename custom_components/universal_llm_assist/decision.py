@@ -6,8 +6,7 @@
     риск(действовать) = (1 - p) * стоимость_ошибки
     риск(спросить)    = цена_вопроса
 
-Отсюда порог p > 1 - цена_вопроса / стоимость_ошибки. Это и есть «теория игр» в
-миниатюре: мы сравниваем не уверенность с константой, а два исхода по их цене.
+Отсюда порог p > 1 - цена_вопроса / стоимость_ошибки.
 """
 
 from __future__ import annotations
@@ -41,10 +40,7 @@ def decide(
         return None
     best = max(range(len(probabilities)), key=lambda index: probabilities[index])
     confidence = probabilities[best] / total
-    if ask_cost >= wrong_cost:
-        # Вопрос стоит не меньше ошибки — спрашивать всегда выгоднее.
-        return None
-    if confidence > threshold(ask_cost, wrong_cost):
+    if ask_cost > wrong_cost or confidence > threshold(ask_cost, wrong_cost):
         return best
     return None
 

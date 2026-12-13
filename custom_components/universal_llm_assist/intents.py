@@ -11,7 +11,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Sequence, Set as AbstractSet
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
@@ -92,9 +92,84 @@ def is_service_sensor(entity_id: str) -> bool:
     """Датчик нужен модели, только если это измерение, а не служебное поле устройства."""
     name = entity_id.lower()
     return any(word in name for word in JUNK_SENSOR_WORDS)
+
+
 CONTROLLABLE = ("light", "switch", "climate", "cover", "media_player")
 SENSOR_KINDS = {"temperature": "temp", "humidity": "humidity", "carbon_dioxide": "co2"}
 TEMP_UNITS = {"°C": "градуса", "°F": "градуса"}
+
+# Служебные поля прибора (кнопки сброса, блокировки, настройки уведомлений) голосом
+# не управляют: Home Assistant уже помечает их категориями config и diagnostic.
+JUNK_CATEGORIES = ("config", "diagnostic")
+# OwnTone — вывод своего музыкального сервера: каждый такой «плеер» дублирует
+# настоящий телевизор или колонку, и модель путает их по имени комнаты.
+DUPLICATE_ENTITY_PREFIXES = ("media_player.owntone_",)
+
+
+def usable_for_voice(
+    *,
+    entity_id: str,
+    domain: str,
+    category: str | None = None,
+    device_class: str | None = None,
+) -> bool:
+    """Стоит ли показывать эту сущность модели.
+
+    Голосом управляют приборами, а не настройками приборов: список из двух сотен
+    строк модель разбирает дольше и путает похожие имена. Поэтому в промпт идут
+    только управляемые приборы и датчики, о которых реально спрашивают.
+    """
+    if category in JUNK_CATEGORIES:
+        return False
+    if entity_id.startswith(DUPLICATE_ENTITY_PREFIXES):
+        return False
+    if domain == "sensor" and device_class not in SENSOR_KINDS:
+        return False
+    return True
+
+
+NUMBER_STATES = ("unavailable", "unknown")
+
+
+def is_dead(state: str | None) -> bool:
+    """Сущность без данных: спрашивать её бессмысленно."""
+    return state in NUMBER_STATES
+
+
+def collapse_duplicates(
+    items: Sequence[dict[str, Any]], keep: AbstractSet[str] | None = None
+) -> list[dict[str, Any]]:
+    """Одна строка на прибор вместо нескольких с одинаковым смыслом.
+
+    В доме один и тот же датчик приходит из двух интеграций: родной BLE и дубль от
+    увлажнителя с тем же именем «Зал Температура». Модель по имени берёт первый
+    попавшийся и попадает на выключенный. Из группы остаётся один: работающий, с
+    самым коротким entity_id (он же «родной»). Группа для датчиков — комната плюс
+    тип измерения (температура, влажность), для приборов — комната плюс имя.
+    Сущности из выученных команд не выбрасываются никогда — иначе правило осиротеет.
+    """
+    keep = keep or frozenset()
+    groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for item in items:
+        if item["domain"] == "sensor":
+            kind = str(item.get("device_class") or "")
+        else:
+            kind = item["name"].strip().lower()
+        groups.setdefault((item["domain"], kind, item.get("area") or ""), []).append(item)
+
+    result: list[dict[str, Any]] = []
+    for group in groups.values():
+        pinned = [item for item in group if item["entity_id"] in keep]
+        if pinned:
+            # Выученная команда держит свою сущность: дубли к ней не добавляем.
+            result.extend(pinned)
+            continue
+        if len(group) == 1:
+            result.extend(group)
+            continue
+        group.sort(key=lambda item: (is_dead(item.get("state")), len(item["entity_id"]), item["entity_id"]))
+        result.append(group[0])
+    return result
 
 # Локальная модель вызывает инструменты, но не умеет говорить: на выполненную
 # команду отвечаем коротко и честно, вместо сочинённой фразы.
@@ -142,6 +217,9 @@ class Entity:
     name: str
     area: str | None
     domain: str
+    # Что делает сценарий или сцена: «свет вкл: Свет кухня». Пусто у обычных устройств.
+    details: str = ""
+    voice_aliases: tuple[str, ...] = ()
 
     @property
     def kind(self) -> str:
@@ -193,8 +271,18 @@ def parse_calls(text: str) -> list[Action]:
 
 
 def describe_entities(entities: Iterable[Entity]) -> str:
-    """The device list the model grounds on: `name — entity_id`."""
-    return "; ".join(f"{item.name} — {item.entity_id}" for item in entities)
+    """The device list the model grounds on: `name — entity_id`.
+
+    У сценариев и сцен к имени добавляется подпись «что делает»: иначе модель
+    выбирает их только по названию и путает близкие («вечер» и «вечер кино»).
+    """
+    parts = []
+    for item in entities:
+        line = f"{item.name} — {item.entity_id}"
+        if item.details:
+            line += f" ({item.details})"
+        parts.append(line)
+    return "; ".join(parts)
 
 
 def area_names(entities: Iterable[Entity]) -> list[str]:

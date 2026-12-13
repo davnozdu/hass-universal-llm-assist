@@ -65,7 +65,17 @@
           "fish_voice_search": "Find Fish Audio voice by language",
           "fish_voice_preview": "Listen to a test phrase",
           "fish_browser_preview": "Listen to voice in browser",
-          "local_voice": "Local voice (recognition and speech without the cloud)"
+          "local_voice": "Local voice (recognition and speech without the cloud)",
+          "local_fast": "Stage one: match the phrase without the model",
+          "local_areas": "Room synonyms",
+          "local_filter": "What the model sees: only voice-controllable entities",
+          "local_model_enabled": "Stage two: the local model",
+          "local_confirm": "Command confirmation",
+          "local_confirm_window": "How long to wait",
+          "local_escalation": "Send difficult requests to the cloud",
+          "local_budget": "Answer budget, seconds",
+          "local_gpu": "GPU for the model",
+          "learned_review": "Review learned commands"
         },
         "description": "{provider_name} key saved: {llm_key_status}. Fish Audio key saved: {fish_key_status}. A check mark means the key is stored in Home Assistant."
       },
@@ -163,7 +173,8 @@
           "local_asr_mode": "Recognition mode",
           "local_voice": "Voice",
           "local_speed": "Speech speed",
-          "local_threads": "CPU threads"
+          "local_threads": "CPU threads",
+          "local_denoise": "Noise reduction and gain"
         },
         "data_description": {
           "local_voice_enabled": "Adds Local Voice to the speech-to-text and text-to-speech choices of voice pipelines. About 57 MB of models are downloaded the first time.",
@@ -201,7 +212,7 @@
       },
       "local_confirm": {
         "title": "Command confirmation",
-        "description": "Answer “Right?” with “yes” or “no” only (“yes, correct” / “no, wrong” also work). Any other phrase during that moment is discarded; silence counts as “yes”. After each command the assistant asks “Right?”. If you say “no”, the action is rolled back and the phrase goes down the chain — model, then cloud. Silence counts as confirmation; three confirmations put the phrase into the cache.",
+        "description": "Only an explicit yes counts. Three confirmations activate a rule. No requests an undo where supported. Silence does not count.",
         "data": {
           "local_confirm_explicit": "Ask “right?”"
         }
@@ -211,6 +222,34 @@
         "description": "Window in which “no” is treated as the answer to “right?”.",
         "data": {
           "local_confirm_window": "Wait, s"
+        }
+      },
+      "local_fast": {
+        "title": "Stage one: match the phrase without the model",
+        "description": "Stage one recognises the device straight from the phrase — in milliseconds, without asking the model, and only when it is sure. When in doubt the phrase goes to the model. Turn it off if stage one starts mixing devices up: every phrase will then go to the model, which is 1–3 seconds slower. Now: {current}. On by default.",
+        "data": {
+          "local_intent_fast": "Match the phrase without the model"
+        }
+      },
+      "local_areas": {
+        "title": "Room synonyms: what you call a room and what it is called at home",
+        "description": "One pair per line with an equals sign: on the left the word from the phrase, on the right the Home Assistant area name. Example: \"зал = Гостиная\". Needed when a room has one name at home and you say another; in a house where the hall and the living room are different rooms leave the list empty: then \"зал\" means the area \"Зал\" and nothing gets merged. An empty line changes nothing.",
+        "data": {
+          "local_area_aliases": "Room synonyms"
+        }
+      },
+      "local_filter": {
+        "title": "What the model sees: only voice-controllable entities",
+        "description": "The list for the model holds devices, scripts, scenes and temperature, humidity and CO2 sensors. Device settings (filter reset, locks, notifications), OwnTone media player duplicates and other sensors are dropped: they are not controlled by voice, and a long list makes the model confuse similar names. Learned commands are always visible — their entities are never dropped. Now: {current}. On by default.",
+        "data": {
+          "local_only_controllable": "Show only voice-controllable entities"
+        }
+      },
+      "local_model_enabled": {
+        "title": "Stage two: the local model",
+        "description": "Stage two is the small model on this server; it is asked when stage one is not sure. Turn it off if the model starts misbehaving: its process is then not started at all and the phrase goes to the command cache or straight to the cloud. Now: {current}. On by default.",
+        "data": {
+          "local_intent_model_enabled": "Ask the local model"
         }
       }
     },
@@ -239,7 +278,24 @@
       }
     },
     "menu": {
-      "local_gpu": "GPU (Vulkan)"
+      "local_gpu": "GPU (Vulkan)",
+      "refresh_models": "Load current models",
+      "manual_model": "Change model manually",
+      "connection": "Change API key or URL",
+      "fish_audio": "Configure Fish Audio speech",
+      "fish_voice_search": "Find Fish Audio voice by language",
+      "fish_voice_preview": "Listen to a test phrase",
+      "fish_browser_preview": "Listen to voice in browser",
+      "local_voice": "Local voice (recognition and speech without the cloud)",
+      "local_fast": "Stage one: match the phrase without the model",
+      "local_areas": "Room synonyms",
+      "local_filter": "What the model sees: only voice-controllable entities",
+      "local_model_enabled": "Stage two: the local model",
+      "local_confirm": "Command confirmation",
+      "local_confirm_window": "How long to wait",
+      "local_escalation": "Send difficult requests to the cloud",
+      "local_budget": "Answer budget, seconds",
+      "learned_review": "Review learned commands"
     }
   },
   "selector": {

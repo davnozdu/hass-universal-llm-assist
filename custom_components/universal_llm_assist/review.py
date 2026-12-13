@@ -21,6 +21,8 @@ from homeassistant.const import CONF_API_KEY
 from .const import (
     CONF_BASE_URL,
     CONF_LOCAL_MODEL,
+    CONF_LOCAL_FAST,
+    CONF_LOCAL_MODEL_ENABLED,
     CONF_MODEL,
     CONF_LOCAL_TIMEOUT,
     CONF_PROVIDER,
@@ -118,7 +120,8 @@ async def _fresh_answer(
         IntentSettings(
             model=str(settings.get(CONF_LOCAL_MODEL, LOCAL_MODEL_NAME)),
             timeout=int(settings.get(CONF_LOCAL_TIMEOUT, LOCAL_TIMEOUT)),
-            fast=True,
+            fast=bool(settings.get(CONF_LOCAL_FAST, True)),
+            model_enabled=bool(settings.get(CONF_LOCAL_MODEL_ENABLED, True)),
         ),
     )
     actions = await handler.async_dry_run(phrase, entities)
@@ -197,7 +200,9 @@ async def _async_review_locked(hass: HomeAssistant) -> dict:
     if _local_entry(hass) is None and _cloud_entry(hass) is None:
         LOGGER.debug("проверка выученного: нет ни локальной, ни облачной модели — пропускаю")
         return {"skipped": "no model"}
-    entities = entities_of(hass)
+    # Полный дом, без фильтра голоса: правило обязано найти свою сущность, даже если
+    # голосом её больше не показываем — иначе проверка удалит живую команду.
+    entities = entities_of(hass, filtered=False)
     known = [item.entity_id for item in entities]
 
     dropped = rules.drop_invalid(known)
@@ -213,7 +218,10 @@ async def _async_review_locked(hass: HomeAssistant) -> dict:
         checked += 1
         phrase = rule["phrase"]
         stored = [(item[0], item[1]) for item in rule["actions"]]
+        previous = rule.copy()
         fresh = await _fresh_answer(hass, phrase, entities)
+        if rule != previous or rule not in rules.rules():
+            continue
         if not fresh:
             # Модель не уверена: правило не удаляем, но и не применяем.
             if rule["status"] == "active":

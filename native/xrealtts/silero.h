@@ -103,14 +103,19 @@ static void tpool_init(tpool_t *p, int nthreads) {
     memset(p, 0, sizeof(*p));
     if (nthreads < 1) nthreads = 1;
     if (nthreads > MAX_THREADS) nthreads = MAX_THREADS;
-    p->nthreads = nthreads;
+    p->nthreads = 1; /* caller plus successfully started workers */
     pthread_mutex_init(&p->mu, NULL);
     pthread_cond_init(&p->cv_start, NULL);
     pthread_cond_init(&p->cv_done, NULL);
     for (int i = 1; i < nthreads; i++) {
         tpool_arg_t *a = (tpool_arg_t *)malloc(sizeof(*a));
+        if (!a) break;
         a->pool = p; a->tid = i;
-        pthread_create(&p->threads[i], NULL, tpool_worker, a);
+        if (pthread_create(&p->threads[i], NULL, tpool_worker, a) != 0) {
+            free(a);
+            break;
+        }
+        p->nthreads++;
     }
 }
 

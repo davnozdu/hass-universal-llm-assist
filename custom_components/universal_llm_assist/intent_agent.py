@@ -10,7 +10,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from dataclasses import dataclass
+import math
+import re
+from dataclasses import dataclass, field
 from typing import Any
 
 import aiohttp
@@ -26,20 +28,38 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_call_later
 
 from .budget import Deadline
+from .llama import LlamaError
+from . import catalog
 from .fast_path import choose as fast_choose
-from .confirm import is_affirmation, is_negation, rollback_calls, snapshot_states
+from .confirm import (
+    is_affirmation,
+    is_negation,
+    is_negation_start,
+    rollback_calls,
+    snapshot_states,
+)
 from .fast_path import (
     drop_mass,
+    pick_fallback,
     drop_switch_on_question,
+    steer_light,
     has_action_verb,
     has_signal,
     match as fast_match,
+    normalize,
+    apply_area_aliases,
+    light_only_phrase,
+    mentions_light,
+    names_place,
+    place_words,
     sensor_kinds,
 )
 from .intents import (
     COVER_SERVICES,
     DOMAINS,
     is_service_sensor,
+    usable_for_voice,
+    collapse_duplicates,
     MEDIA_SERVICES,
     SERVICES,
     Action,
@@ -58,6 +78,24 @@ from .intents import (
 
 LOGGER = logging.getLogger(__name__)
 
+# Чтение состояния: ничего не переключает, значит и подтверждать нечего.
+READ_ONLY_ACTIONS = ("get_device_status",)
+
+
+def prohibited(text: str) -> bool:
+    """A negative instruction must stop the cascade, including learned rules."""
+    return bool(re.search(
+        r"\bне (?:\w+ ){0,3}(?:включ|выключ|отключ|вруб|выруб|погас|гас|потуш|зажг|откр|закр|"
+        r"запуск|запуст|трог|меня|переключ|став|постав|прибав|убав|делай|сделай|подним|опуск)\w*", text
+    ))
+
+
+def status_question(text: str) -> bool:
+    return bool(re.search(
+        r"\b(?:горит|горят|работает|работают|включен[аоы]?|выключен[аоы]?|открыт[аоы]?|закрыт[аоы]?|"
+        r"статус|состояние)\b", text
+    ))
+
 
 class LocalModelError(Exception):
     """The local model did not answer."""
@@ -70,9 +108,12 @@ class IntentSettings:
     model: str = "functiongemma-ha-ru"
     timeout: int = 10
     fast: bool = True
+    filtered: bool = True
+    model_enabled: bool = True
     budget: float = 3.0
     confirm: bool = False
     confirm_window: float = 6.0
+    area_aliases: dict[str, str] = field(default_factory=dict)
 
 
 class LocalModelClient:
@@ -101,11 +142,15 @@ class LocalModelClient:
             async with asyncio.timeout(timeout or self._settings.timeout):
                 response = await self._session.post(f"{url}/v1/chat/completions", json=payload)
                 body = await response.json(content_type=None)
-        except (TimeoutError, aiohttp.ClientError) as err:
+        except (TimeoutError, aiohttp.ClientError, ValueError) as err:
             raise LocalModelError(f"model did not answer: {err}") from err
-        if not isinstance(body, dict) or "choices" not in body:
+        choices = body.get("choices") if isinstance(body, dict) else None
+        if not (isinstance(choices, list) and choices and isinstance(choices[0], dict)
+                and isinstance(choices[0].get("message"), dict)):
             raise LocalModelError(f"unexpected answer: {str(body)[:200]}")
-        return body["choices"][0]["message"]
+        if choices[0].get("finish_reason") == "length":
+            raise LocalModelError("incomplete model output")
+        return choices[0]["message"]
 
 
 class LocalIntentHandler:
@@ -157,7 +202,9 @@ class LocalIntentHandler:
         for store, ttl, limit, at in (
             (self._last_entity, self.LAST_TTL, self.LAST_LIMIT, 1),
             (self._pending, self.PENDING_TTL, self.PENDING_LIMIT, 0),
-            (self._confirm, self._settings.confirm_window, self.CONFIRM_LIMIT, 0),
+            # На «нет» человеку нужно время: окно «верно?» живёт не меньше двадцати
+            # секунд, даже если в настройках стоит шесть.
+            (self._confirm, max(self._settings.confirm_window, 20.0), self.CONFIRM_LIMIT, 0),
         ):
             for key in [key for key, value in store.items() if now - value[at] > ttl]:
                 store.pop(key, None)
@@ -165,17 +212,9 @@ class LocalIntentHandler:
                 store.pop(min(store, key=lambda key: store[key][at]), None)
 
     def _take_pending(self, conversation_id: str | None) -> tuple[list[str], list[tuple[str, dict[str, Any]]]] | None:
-        """Недоговорённое уточнение, если оно ещё свежее.
-
-        Ключ — id разговора, но первый запрос Assist часто приходит без него (HA выдаёт
-        id только в ответе), и тогда ответ «второй» прилетает уже с другим ключом.
-        Поэтому единственное свежее уточнение считаем адресованным этому запросу:
-        его забирают сразу, так что «чужого» ожидания тут быть не может.
-        """
+        """Уточнение принадлежит только своему диалогу."""
         self._prune()
         item = self._pending.pop(conversation_id, None)
-        if item is None and len(self._pending) == 1:
-            item = self._pending.pop(next(iter(self._pending)))
         if item is None:
             return None
         _, ids, actions = item
@@ -193,8 +232,6 @@ class LocalIntentHandler:
         """Незакрытый вопрос «верно?» в пределах окна."""
         self._prune()
         item = self._confirm.pop(conversation_id, None)
-        if item is None and len(self._confirm) == 1:
-            item = self._confirm.pop(next(iter(self._confirm)))
         if item is None:
             return None
         _, phrase, actions, snapshot = item
@@ -232,14 +269,20 @@ class LocalIntentHandler:
         """Короткий ответ на переспрос: «второй», «ночник», «люстра»."""
         by_id = {entity.entity_id: entity for entity in entities}
         candidates = [by_id[item] for item in ids if item in by_id]
-        chosen = fast_choose(user_input.text, candidates)
+        reply = normalize(user_input.text)
+        if candidates and all(e.domain == "script" for e in candidates):
+            for alias, room in self._settings.area_aliases.items():
+                root = normalize(room).rstrip("аяыио")
+                if any(w.startswith(root) for w in reply.split()):
+                    reply = alias
+                    break
+        chosen = fast_choose(reply, candidates)
         if chosen is None:
             return None
         resolved = [
-            Action(name, {**arguments, "entity_id": chosen.entity_id}) for name, arguments in actions
+            Action(name, {**arguments, ("script_id" if name == "run_script" else "entity_id"): chosen.entity_id}) for name, arguments in actions
         ]
-        text, _acted = await self._async_execute(user_input.conversation_id, resolved, entities)
-        return self._result(user_input, text)
+        return await self._async_run_actions(user_input, resolved, entities, user_input.text, learn=False, ask=False)
 
     async def async_handle(
         self, user_input: conversation.ConversationInput
@@ -249,7 +292,20 @@ class LocalIntentHandler:
         Returns None when the local engine is not sure: the caller may then escalate
         to a cloud agent (opt-in) instead of answering «Не понял».
         """
-        entities = entities_of(self.hass)
+        text = normalize(user_input.text)
+        if prohibited(text):
+            self._pending.pop(user_input.conversation_id, None)
+            self._confirm.pop(user_input.conversation_id, None)
+            return self._result(user_input, "Ничего не меняю.", keep=False)
+        learned_ids = self._learned.entity_ids() if self._learned is not None else set()
+        entities = entities_of(self.hass, self._settings.filtered, learned_ids)
+        if status_question(text):
+            self._pending.pop(user_input.conversation_id, None)
+            self._confirm.pop(user_input.conversation_id, None)
+            matches = await self.async_dry_run(user_input.text, entities)
+            if matches and all(a.name == "get_device_status" for a in matches):
+                return await self._async_run_actions(user_input, matches, entities, user_input.text, ask=False)
+            return self._result(user_input, "Уточните, состояние какого прибора проверить?")
         pending = self._take_pending(user_input.conversation_id)
         if pending is not None:
             answer = await self._async_answer_pending(user_input, entities, *pending)
@@ -262,31 +318,59 @@ class LocalIntentHandler:
             return answer
 
         phrase = user_input.text
-        fast = fast_match(phrase, entities) if self._settings.fast else None
+        normalized = apply_area_aliases(text, self._settings.area_aliases)
+        if mentions_light(normalized) and light_only_phrase(normalized):
+            unknown = [word for word in place_words(normalized)
+                       if not any(names_place(e, word) for e in entities)]
+            if unknown:
+                return self._result(user_input, "Уточните, в какой комнате изменить свет?")
+        fast = fast_match(phrase, entities, self._settings.area_aliases) if self._settings.fast else None
+        LOGGER.debug(
+            "шаблон: «%s» -> %s",
+            phrase,
+            [(item.name, item.arguments.get("entity_id")) for item in fast] if fast else None,
+        )
+        if fast and fast[0].name == "script_mismatch":
+            return self._result(user_input, "Не нашёл такой сценарий. Уточните название и комнату.")
         if fast and fast[0].name == "clarify":
             arguments = fast[0].arguments
             ids = [str(item) for item in arguments.get("candidates") or []]
             by_id = {entity.entity_id: entity for entity in entities}
             names = [by_id[item].name for item in ids if item in by_id]
             if len(names) >= 2:
-                service = str(arguments.get("service") or "")
-                template = [
-                    (str(arguments.get("action") or "set_device_state"), {"service": service} if service else {})
-                ]
+                name = str(arguments.get("action") or "set_device_state")
+                params = {k: v for k, v in arguments.items() if k not in ("action", "candidates")}
+                if "media_action" in params:
+                    params["action"] = params.pop("media_action")
+                template = [(name, params)]
                 self._remember_pending(user_input.conversation_id, ids, template)
                 variants = " или ".join(names[:3])
                 return self._result(user_input, f"Уточните: {variants}?")
 
         if fast:
             LOGGER.debug("fast path: %s", phrase)
-            return await self._async_run_actions(user_input, fast, entities, phrase)
+            known = (
+                self._learned.lookup(phrase, [item.entity_id for item in entities])
+                if self._learned is not None
+                else None
+            )
+            return await self._async_run_actions(
+                user_input, fast, entities, phrase, approved=known
+            )
 
         if self._learned is not None:
             known = self._learned.lookup(phrase, [item.entity_id for item in entities])
             if known:
                 LOGGER.debug("learned rule: %s", phrase)
                 actions = [Action(name, dict(arguments)) for name, arguments in known]
-                result = await self._async_run_actions(user_input, actions, entities, phrase, learn=False)
+                result = await self._async_run_actions(
+                    user_input,
+                    actions,
+                    entities,
+                    phrase,
+                    learn=False,
+                    ask=False,
+                )
                 if result is not None:
                     return result
 
@@ -300,8 +384,8 @@ class LocalIntentHandler:
     ) -> conversation.ConversationResult | None:
         """Ответ на вопрос «верно?» из прошлой реплики.
 
-        «Нет» — откатываем сделанное и идём дальше по цепочке (модель, затем облако).
-        Всё остальное — подтверждение: после трёх одинаковых фраза уходит в кэш.
+        «Нет» — пытаемся откатить сделанное и просим новую формулировку.
+        Учитываем только явное подтверждение в этом разговоре.
         """
         if not self._settings.confirm:
             return None
@@ -309,26 +393,91 @@ class LocalIntentHandler:
         if remembered is None:
             return None
         phrase, actions, snapshot = remembered
-        if is_negation(user_input.text):
+        if is_negation(user_input.text) or is_negation_start(user_input.text):
             LOGGER.warning("откат: «%s» сделано неверно", phrase)
             if self._learned is not None:
                 self._learned.unconfirm(phrase)
                 if self._on_learned is not None:
                     await self._on_learned()
             await self._async_rollback(snapshot)
-            resolved = await self._async_model_actions(phrase, entities)
-            if not resolved:
-                return None
-            return await self._async_run_actions(user_input, resolved, entities, phrase, short=True)
+            # Повторный разбор может снова выполнить только что отменённое действие.
+            return self._result(user_input, "Понял. Повторите команду другими словами.")
         if is_affirmation(user_input.text):
-            LOGGER.debug("ответ на «верно?»: %s", user_input.text)
-            return self._result(user_input, "Хорошо, записал.")
-        # Всё прочее — новая просьба, а не ответ на вопрос. Команда уже записана
-        # как верная (молчание — да), поэтому глушить следующую фразу нельзя:
-        # иначе после каждой команды терялась следующая.
+            if self._learned is not None:
+                status = self._learned.confirm(phrase, actions, [e.entity_id for e in entities])
+                if self._learned.dirty and self._on_learned is not None:
+                    await self._on_learned()
+            return self._result(user_input, "Хорошо.", keep=False)
         LOGGER.debug("окно «верно?» закрыто другой фразой: %s", user_input.text)
         return None
 
+
+    def _validated(self, conversation_id, actions, entities, phrase) -> list[Action]:
+        """Resolve the entire batch before making the first service call."""
+        by_id = {e.entity_id: e.domain for e in entities}
+        result = []
+        for action in actions:
+            name, args = action.name, dict(action.arguments)
+            if name in ("run_script", "activate_scene"):
+                domain = "script" if name == "run_script" else "scene"
+                if by_id.get(args.get(domain + "_id")) != domain:
+                    raise ValueError("unknown script or scene")
+                result.append(action)
+                continue
+            if not any(args.get(k) for k in ("entity_id", "entity_ids", "area", "domain")):
+                raise ValueError("missing target")
+            ids = self._resolve(conversation_id, args, entities)
+            if not ids:
+                raise ValueError("unknown target")
+            domains = {by_id[i] for i in ids}
+            if name == "get_device_status":
+                result.append(action)
+                continue
+            if (args.get("entity_id") == "all" or not args.get("entity_id") and not args.get("entity_ids")) and args.get("area") in (None, "", "дом"):
+                if domains != {"light"} or not re.search(
+                    r"\b(?:все|весь|всю|везде|во всем доме)\b|^(?:включи|выключи|погаси) (?:свет|освещение)$",
+                    normalize(phrase),
+                ):
+                    raise ValueError("unrequested group")
+            if name == "set_device_state":
+                service = args.get("service")
+                if service in COVER_SERVICES:
+                    allowed = {"cover"}
+                elif service in SERVICES:
+                    allowed = {"light", "switch", "fan", "climate", "media_player", "input_boolean"}
+                else:
+                    raise ValueError("unknown service")
+                spare = args.pop("fallback_ids", None)
+                if spare:
+                    if not isinstance(spare, list) or any(by_id.get(i) != "light" for i in spare):
+                        raise ValueError("unknown fallback")
+                    ids = pick_fallback(ids, spare, self._is_on, service) or ids
+                if "delay_min" in args and not 0 < float(args["delay_min"]) <= 1440:
+                    raise ValueError("bad delay")
+            elif name == "media_control":
+                allowed = {"media_player"}
+                if args.get("action") not in MEDIA_SERVICES:
+                    raise ValueError("bad media action")
+            elif name == "set_light_color":
+                allowed = {"light"}
+                color_kwargs(args["color"])
+            elif name in ("set_brightness", "set_device_value"):
+                allowed = {"light"} if name == "set_brightness" else {"climate", "cover"}
+                key = "value" if args.get("value") is not None else "step"
+                value = float(args[key])
+                if not math.isfinite(value) or ("cover" in domains and key == "step"):
+                    raise ValueError("invalid value")
+                if domains & {"cover", "light"} and not (-100 if key == "step" else 0) <= value <= 100:
+                    raise ValueError("invalid percentage")
+            else:
+                raise ValueError("unknown action")
+            if not domains <= allowed:
+                raise ValueError("wrong domain")
+            for key in ("entity_id", "entity_ids", "area", "domain"):
+                args.pop(key, None)
+            args.update({"entity_id": ids[0]} if len(ids) == 1 else {"entity_ids": list(dict.fromkeys(ids))})
+            result.append(Action(name, args))
+        return result
 
     async def _async_run_actions(
         self,
@@ -338,42 +487,43 @@ class LocalIntentHandler:
         phrase: str,
         short: bool = False,
         learn: bool = True,
+        ask: bool | None = None,
+        approved: list[tuple[str, dict]] | None = None,
     ) -> conversation.ConversationResult | None:
-        """Выполнить вызовы и, если включён режим подтверждения, спросить «верно?»."""
-        snapshot = snapshot_states(self.hass, actions) if self._settings.confirm else []
+        """Выполнить вызовы и, если включён режим подтверждения, спросить «верно?».
+
+        `ask=False` — команда уже подтверждена трижды: спрашивать больше не о чем.
+        """
+        ask = self._settings.confirm if ask is None else ask
+        try:
+            actions = self._validated(user_input.conversation_id, actions, entities, phrase)
+        except (ValueError, KeyError, TypeError, OverflowError):
+            return self._result(user_input, "Уточните команду и название прибора.")
+        if approved and approved == [(a.name, a.arguments) for a in actions]:
+            ask = learn = False
+        ask = ask and not all(item.name in READ_ONLY_ACTIONS for item in actions)
+        snapshot = snapshot_states(self.hass, actions) if ask else []
         pairs = [(item.name, dict(item.arguments)) for item in actions]
         text, acted = await self._async_execute(
             user_input.conversation_id, actions, entities, short=short
         )
         if not acted:
             return None
-        if learn and self._learned is not None:
-            if self._settings.confirm:
-                # Молчание считается «да»: подтверждение пишем сразу, а «нет» снимает его.
-                status = self._learned.confirm(
-                    phrase, pairs, [item.entity_id for item in entities]
-                )
-                if status == "active":
-                    LOGGER.warning("Три подтверждения — команда в кэше: «%s»", phrase)
-                if status and self._on_learned is not None:
-                    await self._on_learned()
-                self._remember_confirm(user_input.conversation_id or "", phrase, pairs, snapshot)
-            else:
-                status = self._learned.record(
-                    phrase, pairs, [item.entity_id for item in entities]
-                )
-                if status == "active":
-                    LOGGER.warning("Выучил команду: «%s»", phrase)
-                elif status == "pending":
-                    LOGGER.warning(
-                        "Команда «%s» повторяется — подтверди её сервисом universal_llm_assist.learned",
-                        phrase,
-                    )
-                if status and self._on_learned is not None:
-                    await self._on_learned()
-        if self._settings.confirm:
+        # Чтение датчика — не команда: подтверждать нечего и запоминать нечего.
+        # Иначе «какая температура в спальне» попадала в кэш как команда, а на
+        # следующий раз отвечала выученным (и неверным) прибором.
+        if all(item.name in READ_ONLY_ACTIONS for item in actions):
+            return self._result(user_input, text)
+        if ask:
+            self._remember_confirm(user_input.conversation_id or "", phrase, pairs, snapshot)
+        elif learn and not self._settings.confirm and self._learned is not None:
+            status = self._learned.record(phrase, pairs, [item.entity_id for item in entities])
+            if self._learned.dirty and self._on_learned is not None:
+                await self._on_learned()
+        if ask:
             text = f"{text} Верно?"
-        return self._result(user_input, text)
+        # Без вопроса сессию не держим: иначе колонка продолжает слушать и «висит».
+        return self._result(user_input, text, keep=ask)
 
     CONTROLLABLE_DOMAINS = ("light", "switch", "fan", "media_player", "climate", "input_boolean")
 
@@ -406,14 +556,19 @@ class LocalIntentHandler:
         """
         if not self._settings.confirm:
             return
-        await self.hass.async_block_till_done()
+        # Do not attribute unrelated changes from other automations to this request.
+        context_id = getattr(getattr(user_input, "context", None), "id", None)
+        if not context_id:
+            return
         changed: list[tuple[str, dict[str, Any]]] = []
         snapshot: list[dict[str, Any]] = []
         for entity_id, previous in before.items():
             state = self.hass.states.get(entity_id)
             if state is None or state.state == previous["state"]:
                 continue
-            if state.state not in ("on", "off", "playing", "paused", "idle"):
+            if context_id not in (state.context.id, state.context.parent_id):
+                continue
+            if state.state not in ("on", "off") or previous["state"] not in ("on", "off"):
                 continue
             service = (
                 "turn_on"
@@ -432,10 +587,14 @@ class LocalIntentHandler:
         plain = str(speech.get("plain", {}).get("speech") or "")
         if plain:
             result.response.async_set_speech(f"{plain} Верно?")
+            result.continue_conversation = True
         LOGGER.warning("облако изменило %s приборов, жду подтверждения", len(changed))
 
     async def _async_model_actions(self, phrase: str, entities: list[Entity]) -> list[Action] | None:
         """Спросить локальную модель. None — она не ответила или это не команда дому."""
+        if not self._settings.model_enabled:
+            LOGGER.debug("второй этап выключен в настройках: %s", phrase)
+            return None
         if self._llama is None:
             return None
         if not has_signal(phrase, entities):
@@ -444,53 +603,75 @@ class LocalIntentHandler:
             return None
         deadline = Deadline(self._settings.budget)
         try:
-            url = await self._llama.ensure()
             async with asyncio.timeout(deadline.remaining()):
+                url = await self._llama.ensure()
                 message = await self._client.async_chat(
                     url, system_prompt(entities), phrase, timeout=deadline.remaining()
                 )
-        except (LocalModelError, TimeoutError) as err:
+        except (LocalModelError, LlamaError, OSError, TimeoutError) as err:
             LOGGER.warning(
-                "модель не уложилась в бюджет %.1f с (потрачено %.1f с): %s",
+                "модель недоступна, бюджет %.1f с (потрачено %.1f с): %s",
                 deadline.seconds,
                 deadline.elapsed(),
                 err or "таймаут",
             )
             return None
         LOGGER.debug("модель ответила за %.1f с (бюджет %.1f)", deadline.elapsed(), deadline.seconds)
-        actions = [self._action_from_tool_call(call) for call in (message.get("tool_calls") or [])]
-        actions = [action for action in actions if action is not None]
+        calls = message.get("tool_calls") or []
+        if not isinstance(calls, list):
+            return None
+        actions = []
+        for call in calls:
+            action = self._action_from_tool_call(call)
+            if action is None:
+                return None
+            actions.append(action)
         if not actions:
-            actions = parse_calls(str(message.get("content") or ""))
+            content = str(message.get("content") or "")
+            actions = parse_calls(content)
+            if len(actions) != content.count("call:"):
+                return None
+        # The final id in the prompt may be copied with the sentence's period.
+        known = {item.entity_id for item in entities}
+        for action in actions:
+            target = action.arguments.get("entity_id")
+            if isinstance(target, str) and target.endswith(".") and target[:-1] in known:
+                action.arguments["entity_id"] = target[:-1]
         LOGGER.debug("модель предложила: %s", [(a.name, a.arguments) for a in actions])
         # Вопрос «какая температура на кухне» модель закрывала включением трёх ламп.
         actions = drop_switch_on_question(actions, phrase)
+        actions = steer_light(phrase, actions, entities)
         LOGGER.debug(
             "после фильтра вопроса: kinds=%s verbs=%s -> %s",
             sensor_kinds(phrase),
             has_action_verb(phrase),
             [(a.name, a.arguments) for a in actions],
         )
-        return drop_mass(actions, phrase) or None
+        kept = drop_mass(actions, phrase)
+        return kept if kept and len(kept) == len(actions) else None
 
     async def async_dry_run(self, phrase: str, entities: list[Entity]) -> list[Action] | None:
         """Тот же разбор фразы, но без выполнения: нужен проверке выученных правил."""
-        fast = fast_match(phrase, entities) if self._settings.fast else None
-        if fast:
-            return fast
-        if self._llama is None:
+        text = normalize(phrase)
+        if prohibited(text):
+            return None
+        actions = fast_match(phrase, entities, self._settings.area_aliases) if self._settings.fast else None
+        if not actions:
+            actions = await self._async_model_actions(phrase, entities)
+        if actions and actions[0].name == "clarify":
+            return None
+        if status_question(text) and actions:
+            if any(a.name not in ("get_device_status", "set_device_state") for a in actions):
+                return None
+            return [Action("get_device_status", {k: v for k, v in a.arguments.items()
+                                                  if k in ("entity_id", "entity_ids", "area", "domain", "state")})
+                    for a in actions]
+        if not actions:
             return None
         try:
-            url = await self._llama.ensure()
-            message = await self._client.async_chat(url, system_prompt(entities), phrase)
-        except LocalModelError as err:
-            LOGGER.warning("%s", err)
+            return self._validated("", actions, entities, phrase)
+        except (ValueError, KeyError, TypeError, OverflowError):
             return None
-        actions = [self._action_from_tool_call(call) for call in (message.get("tool_calls") or [])]
-        actions = [action for action in actions if action is not None]
-        if not actions:
-            actions = parse_calls(str(message.get("content") or ""))
-        return actions or None
 
     @staticmethod
     def _result(
@@ -570,6 +751,11 @@ class LocalIntentHandler:
     def _resolve(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> list[str]:
         """entity_id / last / area / domain -> concrete entity ids."""
         by_id = {item.entity_id: item for item in entities}
+        many = arguments.get("entity_ids")
+        if isinstance(many, list) and many:
+            # Несколько приборов в одном вызове: «свет в туалете и в ванной».
+            ids = [str(item) for item in many]
+            return ids if all(item in by_id for item in ids) else []
         target = arguments.get("entity_id")
         if target == "last":
             self._prune()
@@ -578,12 +764,12 @@ class LocalIntentHandler:
             return [last] if last in by_id else []
         area = arguments.get("area")
         domain = arguments.get("domain")
-        if target and target != "all" and target in by_id:
+        if isinstance(target, str) and target in by_id:
             return [target]
         # Названный прибор, которого нет в доме, — это ошибка адресата, а не «весь дом».
         # Модель на 270M называет правдоподобные id (sensor.chunin_temperature), и откат
         # на «все лампы и розетки» давал ответ «Включено: Зал, Увлажнитель Зал…».
-        if isinstance(target, str) and "." in target and target != "all":
+        if target is not None and target != "all":
             return []
 
         if target == "all" and not domain:
@@ -591,7 +777,10 @@ class LocalIntentHandler:
             domain = "light"
         selected = list(by_id.values())
         if area:
-            selected = [item for item in selected if item.area == area or area == "дом"]
+            if not isinstance(area, str):
+                return []
+            if area != "дом":
+                selected = [item for item in selected if item.area and item.area.casefold() == area.casefold()]
         if domain:
             selected = [item for item in selected if item.domain == domain]
         elif area:
@@ -601,14 +790,26 @@ class LocalIntentHandler:
                 if item.domain in ("light", "switch", "climate", "cover", "media_player")
             ]
         if not area and not domain:
-            selected = [item for item in selected if item.domain in ("light", "switch")]
+            return []
         return [item.entity_id for item in selected]
+
+    def _is_on(self, entity_id: str) -> bool:
+        """Горит ли светильник сейчас."""
+        state = self.hass.states.get(entity_id)
+        return state is not None and state.state not in ("off", "unavailable", "unknown", "")
 
     async def _state(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> str:
         service = arguments.get("service")
         targets = self._resolve(conversation_id, arguments, entities)
         if not targets:
             return "Не нашёл такой прибор."
+        # «Выключи свет»: если основные светильники комнаты уже погашены, а ночник
+        # или лента ещё горят — гасим их, иначе человек остаётся со светом.
+        spare = pick_fallback(
+            targets, arguments.get("fallback_ids") or [], self._is_on, service
+        )
+        if spare:
+            targets = spare
         delay = arguments.get("delay_min")
         domain_map = {item.entity_id: item.domain for item in entities}
 
@@ -742,10 +943,14 @@ class LocalIntentHandler:
         script_id = arguments.get("script_id", "")
         if not script_id.startswith("script."):
             return "Не нашёл сценарий."
+        # Не blocking: сценарий с паузами держал бы ответ, и Assist крутил бы кольцо.
         await self.hass.services.async_call(
-            "script", "turn_on", {ATTR_ENTITY_ID: script_id}, blocking=True
+            "script", "turn_on", {ATTR_ENTITY_ID: script_id}, blocking=False
         )
-        return "Запустил сценарий."
+        # Канал надо назвать: «Запустил сценарий» ничего не говорит о том, что включилось.
+        state = self.hass.states.get(script_id)
+        name = (state.attributes.get("friendly_name") if state is not None else None) or ""
+        return f"Включил {name}.{self._offline_note(script_id)}" if name else f"Запустил сценарий.{self._offline_note(script_id)}"
 
     async def _scene(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> str:
         scene_id = arguments.get("scene_id", "")
@@ -754,7 +959,25 @@ class LocalIntentHandler:
         await self.hass.services.async_call(
             "scene", "turn_on", {ATTR_ENTITY_ID: scene_id}, blocking=True
         )
-        return "Включил сцену."
+        state = self.hass.states.get(scene_id)
+        name = (state.attributes.get("friendly_name") if state is not None else None) or ""
+        head = f"Включил сцену {name}." if name else "Включил сцену."
+        return head + self._offline_note(scene_id)
+
+    def _offline_note(self, entity_id: str) -> str:
+        """Честная оговорка: если что-то из сценария сейчас без связи, сказать об этом.
+
+        «Готово» на сценарий, половина которого недоступна, — обман: датчик движения
+        в туалете тому примером.
+        """
+        dead = []
+        for target in catalog.target_ids(self.hass, entity_id)[:12]:
+            state = self.hass.states.get(target)
+            if state is not None and state.state in ("unavailable", "unknown"):
+                dead.append(target.split(".", 1)[-1].replace("_", " "))
+        if not dead:
+            return ""
+        return " Нет связи: " + ", ".join(dead[:3]) + "."
 
 
 DOMAIN_PRIORITY = {
@@ -772,23 +995,52 @@ DOMAIN_PRIORITY = {
 MAX_ENTITIES = 800
 
 
-def entities_of(hass: HomeAssistant) -> list[Entity]:
+def _last_used(state: Any) -> float:
+    """Когда сценарий запускали в последний раз — чтобы свежие стояли выше в списке."""
+    moment = (state.attributes or {}).get("last_triggered")
+    stamp = getattr(moment, "timestamp", None)
+    return float(stamp()) if callable(stamp) else 0.0
+
+
+def entities_of(
+    hass: HomeAssistant, filtered: bool = True, keep: set[str] | None = None
+) -> list[Entity]:
     """Everything the model may see: controllable devices, scripts, scenes, sensors.
 
-    Every enabled device of the house goes in: no curated list, no per-domain quota.
+    With `filtered` (по умолчанию) в список не попадают служебные поля приборов,
+    дубли медиаплееров и датчики, кроме температуры, влажности и CO2: голосом
+    управляют приборами, а не их настройками. `filtered=False` — полный дом,
+    нужен проверке выученных команд: правило обязано найти свою сущность.
+    `keep` — сущности из выученных команд: они остаются в списке при любом отборе.
     """
     areas = ar.async_get(hass)
     devices = dr.async_get(hass)
     registry = er.async_get(hass)
-    result: list[Entity] = []
+    keep_set = keep or set()
+    rows: list[dict[str, Any]] = []
     for state in hass.states.async_all(DOMAINS):
         if state.domain not in DOMAINS:
             continue
-        if state.domain == "sensor" and is_service_sensor(state.entity_id):
+        if (
+            state.domain == "sensor"
+            and state.entity_id not in keep_set
+            and is_service_sensor(state.entity_id)
+        ):
             # Заряд батарейки и уровень Wi-Fi модели не нужны: они только шумят.
             continue
         entry = registry.async_get(state.entity_id)
         if entry is not None and entry.disabled_by is not None:
+            continue
+        if (
+            filtered
+            and state.entity_id not in keep_set
+            and not usable_for_voice(
+                entity_id=state.entity_id,
+                domain=state.domain,
+                category=getattr(entry, "entity_category", None),
+                device_class=state.attributes.get("device_class"),
+            )
+        ):
             continue
         area_id = entry.area_id if entry is not None else None
         if area_id is None and entry is not None and entry.device_id is not None:
@@ -799,13 +1051,46 @@ def entities_of(hass: HomeAssistant) -> list[Entity]:
         area = areas.async_get_area(area_id) if area_id else None
         area_name = area.name if area is not None else None
         registry_name = entry.name if entry is not None else None
-        result.append(
-            Entity(
-                entity_id=state.entity_id,
-                name=registry_name or state.attributes.get("friendly_name") or state.entity_id,
-                area=area_name,
-                domain=state.domain,
-            )
+        # Сценарий и сцена видны модели по имени, но «включи вечер» угадывается только
+        # если рядом с именем написано, что именно оно делает. Разбор — один раз здесь.
+        details = ""
+        if state.domain in ("script", "scene"):
+            details = catalog.details(hass, state.entity_id)
+        rows.append(
+            {
+                "entity_id": state.entity_id,
+                "name": registry_name or state.attributes.get("friendly_name") or state.entity_id,
+                "area": area_name,
+                "voice_aliases": tuple(str(a) for a in (getattr(entry, "aliases", None) or ()) if isinstance(a, str)),
+                "domain": state.domain,
+                "state": state.state,
+                "device_class": state.attributes.get("device_class"),
+                "details": details,
+                "used": _last_used(state),
+            }
         )
-    result.sort(key=lambda item: (DOMAIN_PRIORITY.get(item.domain, 9), item.area or "", item.entity_id))
+    if filtered:
+        # Один прибор — одна строка: дубли из двух интеграций модель путает по имени.
+        rows = collapse_duplicates(rows, keep_set)
+    result = [
+        Entity(
+            entity_id=row["entity_id"],
+            name=row["name"],
+            area=row["area"],
+            domain=row["domain"],
+            details=row.get("details") or "",
+            voice_aliases=row.get("voice_aliases", ()),
+        )
+        for row in rows
+    ]
+    used = {row["entity_id"]: row.get("used") or 0.0 for row in rows}
+    # Сценарии — по свежести запуска: давно не использованные уходят вниз списка.
+    result.sort(
+        key=lambda item: (
+            DOMAIN_PRIORITY.get(item.domain, 9),
+            -used.get(item.entity_id, 0.0) if item.domain == "script" else 0.0,
+            item.area or "",
+            item.entity_id,
+        )
+    )
     return result[:MAX_ENTITIES]

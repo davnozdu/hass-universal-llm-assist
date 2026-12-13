@@ -43,6 +43,9 @@ from .const import (
     CONF_CONFIRM_WINDOW,
     CONF_LOCAL_CONFIRM,
     CONF_LOCAL_FAST,
+    CONF_LOCAL_FILTER,
+    CONF_AREA_ALIASES,
+    CONF_LOCAL_MODEL_ENABLED,
     CONF_LOCAL_MODEL,
     CONF_LOCAL_TIMEOUT,
     LOCAL_MODEL_NAME,
@@ -345,6 +348,85 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
             description_placeholders={"current": str(current)},
         )
 
+    async def async_step_local_model_enabled(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Второй этап: маленькая локальная модель на NAS."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="", data={**self._settings, **user_input}
+            )
+        current = self._settings.get(CONF_LOCAL_MODEL_ENABLED, True)
+        return self.async_show_form(
+            step_id="local_model_enabled",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_LOCAL_MODEL_ENABLED, default=current
+                    ): BooleanSelector(),
+                }
+            ),
+            description_placeholders={"current": "включён" if current else "выключен"},
+        )
+
+    async def async_step_local_fast(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Первый этап: узнавать прибор по шаблонам, не спрашивая модель."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="", data={**self._settings, **user_input}
+            )
+        current = self._settings.get(CONF_LOCAL_FAST, True)
+        return self.async_show_form(
+            step_id="local_fast",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_LOCAL_FAST, default=current): BooleanSelector(),
+                }
+            ),
+            description_placeholders={"current": "включён" if current else "выключен"},
+        )
+
+    async def async_step_local_areas(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Синонимы комнат: «зал = Гостиная» строкой на пару."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="", data={**self._settings, **user_input}
+            )
+        current = str(self._settings.get(CONF_AREA_ALIASES, "") or "")
+        return self.async_show_form(
+            step_id="local_areas",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(CONF_AREA_ALIASES, default=current): TextSelector(
+                        TextSelectorConfig(multiline=True)
+                    ),
+                }
+            ),
+        )
+
+    async def async_step_local_filter(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Показывать модели только то, чем реально управляют голосом."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="", data={**self._settings, **user_input}
+            )
+        current = self._settings.get(CONF_LOCAL_FILTER, True)
+        return self.async_show_form(
+            step_id="local_filter",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_LOCAL_FILTER, default=current): BooleanSelector(),
+                }
+            ),
+            description_placeholders={"current": "включён" if current else "выключен"},
+        )
+
     async def async_step_local_confirm(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -353,7 +435,8 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
             return self.async_create_entry(
                 title="", data={**self._settings, **user_input}
             )
-        current = self._settings.get(CONF_LOCAL_CONFIRM, False)
+        # Практика: пока помощник учится, команду надо проверять вручную — по умолчанию спрашиваем.
+        current = self._settings.get(CONF_LOCAL_CONFIRM, True)
         return self.async_show_form(
             step_id="local_confirm",
             data_schema=vol.Schema(
@@ -422,6 +505,10 @@ class UniversalLLMAssistOptionsFlow(OptionsFlow):
                 "fish_voice_preview",
                 "fish_browser_preview",
                 "local_voice",
+                "local_fast",
+                "local_filter",
+                "local_areas",
+                "local_model_enabled",
                 "local_confirm",
                 "local_confirm_window",
                 "local_escalation",

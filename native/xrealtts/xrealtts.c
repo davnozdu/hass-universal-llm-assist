@@ -78,28 +78,40 @@ static double read_proc_mb(const char *key) {
 
 /* Write 48 kHz WAV (mono s16le for --out, or stereo s32le for XREAL libaudio) */
 static int write_wav_s16_mono(const char *path, const float *pcm, int nsamples) {
+    if (!pcm || nsamples <= 0) return -1;
     FILE *f = fopen(path, "wb");
     if (!f) return -1;
+    if ((uint64_t)nsamples > (UINT32_MAX - 36u) / 2u) { fclose(f); unlink(path); return -1; }
     uint32_t data_bytes = (uint32_t)nsamples * 2u;
     uint32_t riff_size = 36u + data_bytes;
     uint16_t fmt = 1, ch = 1, bits = 16, align = 2;
     uint32_t sr = 48000, br = sr * align, fmt_sz = 16;
-    fwrite("RIFF", 1, 4, f); fwrite(&riff_size, 4, 1, f);
-    fwrite("WAVEfmt ", 1, 8, f); fwrite(&fmt_sz, 4, 1, f);
-    fwrite(&fmt, 2, 1, f); fwrite(&ch, 2, 1, f);
-    fwrite(&sr, 4, 1, f); fwrite(&br, 4, 1, f);
-    fwrite(&align, 2, 1, f); fwrite(&bits, 2, 1, f);
-    fwrite("data", 1, 4, f); fwrite(&data_bytes, 4, 1, f);
+    if (fwrite("RIFF", 1, 4, f) != 4 || fwrite(&riff_size, 4, 1, f) != 1 ||
+        fwrite("WAVEfmt ", 1, 8, f) != 8 || fwrite(&fmt_sz, 4, 1, f) != 1 ||
+        fwrite(&fmt, 2, 1, f) != 1 || fwrite(&ch, 2, 1, f) != 1 ||
+        fwrite(&sr, 4, 1, f) != 1 || fwrite(&br, 4, 1, f) != 1 ||
+        fwrite(&align, 2, 1, f) != 1 || fwrite(&bits, 2, 1, f) != 1 ||
+        fwrite("data", 1, 4, f) != 4 || fwrite(&data_bytes, 4, 1, f) != 1) {
+        fclose(f);
+        unlink(path);
+        return -1;
+    }
     int16_t *buf = (int16_t *)malloc((size_t)nsamples * sizeof(int16_t));
+    if (!buf) { fclose(f); unlink(path); return -1; }
     for (int i = 0; i < nsamples; i++) {
         float v = pcm[i] * 32767.0f;
         if (v > 32767.0f) v = 32767.0f;
         if (v < -32768.0f) v = -32768.0f;
         buf[i] = (int16_t)v;
     }
-    fwrite(buf, 2, (size_t)nsamples, f);
+    if (fwrite(buf, 2, (size_t)nsamples, f) != (size_t)nsamples) {
+        free(buf);
+        fclose(f);
+        unlink(path);
+        return -1;
+    }
     free(buf);
-    fclose(f);
+    if (fclose(f) != 0) { unlink(path); return -1; }
     return 0;
 }
 
@@ -195,7 +207,7 @@ static void usage(void) {
         "  --stress=PATH    path to stress.bin (default /usrdata/opt/var/tts/stress.bin)\n"
         "  --voice=NAME     aidar|baya|kseniya|eugene|xenia (default xenia)\n"
         "  --threads=N      worker threads (default 4)\n"
-        "  --speed=F        speech speed multiplier (default 1.0)\n"
+        "  --speed=F        speech speed multiplier (default 0.95)\n"
         "  --freq=MHZ       CPU freq boost on glasses, 0=off (default 1272)\n"
         "  --out=FILE.wav   save 48 kHz mono 16-bit WAV\n"
         "  --play           play via XREAL libaudio.so\n"
@@ -219,21 +231,38 @@ int main(int argc, char **argv) {
         else if (strncmp(argv[i], "--stress=", 9) == 0) stress_path = argv[i] + 9;
         else if (strncmp(argv[i], "--voice=", 8) == 0) voice_name = argv[i] + 8;
         else if (strncmp(argv[i], "--threads=", 10) == 0) threads = atoi(argv[i] + 10);
-        else if (strncmp(argv[i], "--speed=", 8) == 0) speed = (float)atof(argv[i] + 8);
+        else if (strncmp(argv[i], "--speed=", 8) == 0) {
+            char *end;
+            speed = strtof(argv[i] + 8, &end);
+            if (*end || !isfinite(speed) || speed <= 0.1f) {
+                fprintf(stderr, "[xrealtts] invalid speed: %s\n", argv[i] + 8);
+                return 1;
+            }
+        }
         else if (strncmp(argv[i], "--freq=", 7) == 0) freq_mhz = atoi(argv[i] + 7);
         else if (strncmp(argv[i], "--out=", 6) == 0) out_path = argv[i] + 6;
         else if (strcmp(argv[i], "--play") == 0) do_play = 1;
         else if (strcmp(argv[i], "--no-stress") == 0) no_stress = 1;
         else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) { usage(); return 0; }
         else {
-            if (tpos > 0 && tpos + 2 < sizeof(text_buf)) text_buf[tpos++] = ' ';
             size_t l = strlen(argv[i]);
-            if (tpos + l + 1 < sizeof(text_buf)) { memcpy(text_buf + tpos, argv[i], l); tpos += l; text_buf[tpos] = 0; }
+            if (tpos + (tpos > 0) + l >= sizeof(text_buf)) {
+                fprintf(stderr, "[xrealtts] input exceeds %zu bytes\n", sizeof(text_buf) - 1);
+                return 1;
+            }
+            if (tpos) text_buf[tpos++] = ' ';
+            memcpy(text_buf + tpos, argv[i], l + 1);
+            tpos += l;
         }
     }
 
     if (tpos == 0) {
         size_t n = fread(text_buf, 1, sizeof(text_buf) - 1, stdin);
+        if (n == sizeof(text_buf) - 1 && fgetc(stdin) != EOF) {
+            fprintf(stderr, "[xrealtts] input exceeds %zu bytes\n", sizeof(text_buf) - 1);
+            return 1;
+        }
+        if (ferror(stdin)) { perror("[xrealtts] stdin"); return 1; }
         text_buf[n] = 0;
     }
     if (text_buf[0] == 0) { usage(); return 1; }
@@ -303,6 +332,7 @@ int main(int argc, char **argv) {
             if ((size_t)(p - start) >= 280) {
                 if (last_sent_end) p = last_sent_end;
                 else if (last_space) p = last_space;
+                else while (p > start + 1 && (*p & 0xc0) == 0x80) p--;
                 break;
             }
         }
@@ -328,19 +358,54 @@ int main(int argc, char **argv) {
         if (ns > 0 && pcm) {
             if (out_path) {
                 int pause = (total_samples > 0) ? (48000 * 42 / 100) : 0; /* 420 ms between chunks */
-                all_pcm = (float *)realloc(all_pcm, (size_t)(total_samples + pause + ns) * sizeof(float));
+                size_t existing = (size_t)total_samples;
+                size_t with_pause = existing + (size_t)pause;
+                if (ns < 0 || with_pause > (size_t)INT32_MAX - (size_t)ns ||
+                    with_pause + (size_t)ns > (UINT32_MAX - 36u) / 2u) {
+                    fprintf(stderr, "[xrealtts] output WAV is too large\n");
+                    free(pcm);
+                    free(all_pcm);
+                    stress_close(&sdict);
+                    silero_close(&silero);
+                    return 1;
+                }
+                size_t required = (with_pause + (size_t)ns) * sizeof(float);
+                float *grown = (float *)realloc(all_pcm, required);
+                if (!grown) {
+                    fprintf(stderr, "[xrealtts] out of memory assembling output WAV\n");
+                    free(pcm);
+                    free(all_pcm);
+                    stress_close(&sdict);
+                    silero_close(&silero);
+                    return 1;
+                }
+                all_pcm = grown;
                 if (pause > 0) memset(all_pcm + total_samples, 0, (size_t)pause * sizeof(float));
                 memcpy(all_pcm + total_samples + pause, pcm, (size_t)ns * sizeof(float));
                 total_samples += pause + ns;
+                /* pcm освобождается ниже: либо поток воспроизведения, либо ветка else */
             } else {
                 total_samples += ns;
             }
             if (do_play) {
                 if (play_active) { pthread_join(play_th, NULL); play_active = 0; }
                 play_job_t *job = (play_job_t *)malloc(sizeof(*job));
+                if (!job) {
+                    fprintf(stderr, "[xrealtts] out of memory starting playback\n");
+                    free(pcm);
+                    free(all_pcm);
+                    stress_close(&sdict);
+                    silero_close(&silero);
+                    return 1;
+                }
                 job->pcm = pcm; job->nsamples = ns; job->slot = play_slot++;
-                pthread_create(&play_th, NULL, play_thread_fn, job);
-                play_active = 1;
+                if (pthread_create(&play_th, NULL, play_thread_fn, job) != 0) {
+                    fprintf(stderr, "[xrealtts] cannot start playback thread\n");
+                    free(job->pcm);
+                    free(job);
+                } else {
+                    play_active = 1;
+                }
             } else {
                 free(pcm);
             }
@@ -357,14 +422,21 @@ int main(int argc, char **argv) {
             t_load, t_synth, audio_sec, rtf, threads, rss, hwm,
             silero.prof_dp, silero.prof_enc, silero.prof_dec, silero.prof_voc, silero.prof_head);
 
-    if (out_path && total_samples > 0) {
+    int status = 0;
+    if (total_samples == 0) {
+        fprintf(stderr, "[xrealtts] no audio generated\n");
+        status = 1;
+    } else if (out_path) {
         if (write_wav_s16_mono(out_path, all_pcm, total_samples) == 0) {
             fprintf(stderr, "[xrealtts] wrote %s\n", out_path);
+        } else {
+            fprintf(stderr, "[xrealtts] failed to write WAV: %s\n", out_path);
+            status = 1;
         }
     }
 
     free(all_pcm);
     stress_close(&sdict);
     silero_close(&silero);
-    return 0;
+    return status;
 }

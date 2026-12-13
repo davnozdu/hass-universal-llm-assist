@@ -18,6 +18,7 @@ import hashlib
 import json
 import math
 import re
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -131,7 +132,14 @@ def save(payload: dict, path: Path | str, house: str) -> Path:
     payload = {**payload, "house": house}
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False, mode="w", encoding="utf-8") as tmp:
+        pending = Path(tmp.name)
+        try:
+            json.dump(payload, tmp, ensure_ascii=False, separators=(",", ":"))
+            tmp.close()
+            pending.replace(target)
+        finally:
+            pending.unlink(missing_ok=True)
     return target
 
 
@@ -147,6 +155,7 @@ class Selector:
         self.min_score = MIN_SCORE
         self.margin = MARGIN
         self.p_min = 0.8
+        self.house = None
         self.devices = 0
         if path is None:
             return
@@ -158,6 +167,7 @@ class Selector:
         if known is not None and labels and not set(labels) <= known:
             # В файле есть приборы, которых в этом доме нет: веса чужие, честнее переучить.
             return
+        self.house = data.get("house")
         self.labels = labels
         self.index = {label: position for position, label in enumerate(self.labels)}
         self.weights = data.get("grams") or {}
@@ -232,6 +242,10 @@ class Selector:
         отрыв лидера от второго при достаточном сходстве.
         """
         by_id = {entity.entity_id: entity for entity in entities}
+        # A literal entity id is unambiguous. Never approximate a missing numbered id.
+        ids = re.findall(r"\b(light|switch|fan|cover|sensor|climate|media_player|script|scene)[. ]([a-z][a-z0-9_]*_[0-9]+)\b", text.lower())
+        if ids:
+            return by_id.get(".".join(ids[0])) if len(ids) == 1 else None
         if self.kind == "logistic":
             order = self.rank(text, list(by_id))
             if not order:
@@ -248,12 +262,11 @@ class Selector:
         best = order[0][0]
         if best < getattr(self, "min_score", MIN_SCORE):
             return None
-        if len(order) > 1:
-            second = max(order[1][0], 1e-9)
-            # Тот же принцип, что у вероятностей: два кандидата делят уверенность,
-            # а действовать стоит, только если ошибка дороже лишнего вопроса.
-            if decide([best, second], ASK_COST, WRONG_COST) != 0:
-                return None
+        # Always include the runner-up. Other plausible devices also carry risk.
+        competing = [value for rank, (value, _) in enumerate(order)
+                     if rank < 2 or value >= self.min_score]
+        if decide(competing, ASK_COST, WRONG_COST) != 0:
+            return None
         return by_id.get(order[0][1])
 
 

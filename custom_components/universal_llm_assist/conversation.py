@@ -1,6 +1,8 @@
 """Conversation agent for Ollama Cloud, DeepSeek, Groq, and Gemini."""
 
+from dataclasses import replace
 import logging
+import time
 from typing import Literal
 
 from homeassistant.components import conversation
@@ -8,6 +10,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_API_KEY, CONF_PROMPT, MATCH_ALL
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers import area_registry as area_helper
 from homeassistant.helpers import intent as intent_helper
 from homeassistant.helpers import llm
 from homeassistant.exceptions import HomeAssistantError
@@ -19,6 +22,9 @@ from .const import (
     CONF_CONFIRM_WINDOW,
     CONF_LOCAL_CONFIRM,
     CONF_LOCAL_FAST,
+    CONF_LOCAL_FILTER,
+    CONF_AREA_ALIASES,
+    CONF_LOCAL_MODEL_ENABLED,
     CONF_LOCAL_MODEL,
     CONF_LOCAL_TIMEOUT,
     CONF_BASE_URL,
@@ -41,6 +47,7 @@ from .const import (
     LOCAL_TIMEOUT,
 )
 from .budget import clamp_budget
+from .fast_path import parse_area_aliases
 from .intent_agent import IntentSettings, LocalIntentHandler
 from .settings import merged_settings
 from . import local_llama
@@ -82,7 +89,23 @@ async def async_setup_entry(
 
 # Обработчик на запись интеграции: в нём память диалога, и она должна переживать
 # отдельные фразы. Рядом — настройки, при которых он собран.
-_LOCAL_HANDLERS: dict[str, tuple[LocalIntentHandler, tuple]] = {}
+_LOCAL_HANDLERS: dict[str, tuple["LocalIntentHandler", tuple]] = {}
+
+
+def area_alias_map(hass: HomeAssistant) -> dict[str, str]:
+    """Синонимы комнат из реестра зон Home Assistant: «зал» -> «Гостиная».
+
+    Синоним зоны человек заводит один раз в интерфейсе HA, и голос понимает его без
+    отдельной настройки интеграции. Настройка «Синонимы комнат» остаётся для слов,
+    которых в реестре нет.
+    """
+    aliases: dict[str, str] = {}
+    for area in area_helper.async_get(hass).async_list_areas():
+        for alias in getattr(area, "aliases", None) or ():
+            word = str(alias).strip().lower().replace("ё", "е")
+            if len(word) >= 3:
+                aliases[word] = area.name
+    return aliases
 
 
 class UniversalLLMConversation(
@@ -114,6 +137,35 @@ class UniversalLLMConversation(
         user_input: conversation.ConversationInput,
         chat_log: conversation.ChatLog,
     ) -> conversation.ConversationResult:
+        # Любое исключение здесь раньше уходило в Assist как ошибка пайплайна —
+        # колонка показывала красное кольцо вместо ответа. Теперь оно логируется
+        # целиком, а человек слышит короткую фразу.
+        started = time.monotonic()
+        LOGGER.debug("запрос: «%s»", user_input.text)
+        try:
+            result = await self._async_handle_text(user_input, chat_log)
+        except Exception:  # noqa: BLE001 - обработчик не должен ронять пайплайн
+            LOGGER.exception("сбой обработки запроса «%s»", user_input.text)
+            response = intent_helper.IntentResponse(language=user_input.language)
+            response.async_set_speech("Что-то сломалось, повтори ещё раз.")
+            return conversation.ConversationResult(
+                response=response,
+                conversation_id=user_input.conversation_id,
+                continue_conversation=False,
+            )
+        LOGGER.debug(
+            "ответ за %.2f с: «%s», продолжаем: %s",
+            time.monotonic() - started,
+            result.response.speech.get("plain", {}).get("speech", ""),
+            result.continue_conversation,
+        )
+        return result
+
+    async def _async_handle_text(
+        self,
+        user_input: conversation.ConversationInput,
+        chat_log: conversation.ChatLog,
+    ) -> conversation.ConversationResult:
         settings = merged_settings(self.entry.data, self.entry.options)
 
         if settings.get(CONF_PROVIDER) == LOCAL_PROVIDER:
@@ -122,27 +174,39 @@ class UniversalLLMConversation(
 
             # Обработчик живёт вместе с сущностью: в нём память диалога («второй»,
             # «включи его ещё раз»). Новый экземпляр на каждую фразу эту память терял.
+            server = local_llama(self.hass, self.entry.entry_id)
             key = (
                 str(settings.get(CONF_LOCAL_MODEL, LOCAL_MODEL_NAME)),
                 int(settings.get(CONF_LOCAL_TIMEOUT, LOCAL_TIMEOUT)),
                 bool(settings.get(CONF_LOCAL_FAST, True)),
+                bool(settings.get(CONF_LOCAL_MODEL_ENABLED, True)),
                 clamp_budget(settings.get(CONF_LOCAL_BUDGET, LOCAL_BUDGET)),
-                bool(settings.get(CONF_LOCAL_CONFIRM, False)),
+                bool(settings.get(CONF_LOCAL_CONFIRM, True)),
                 float(settings.get(CONF_CONFIRM_WINDOW, CONFIRM_WINDOW)),
+                bool(settings.get(CONF_LOCAL_FILTER, True)),
+                str(settings.get(CONF_AREA_ALIASES, "") or ""),
+                server,
+                area_alias_map(self.hass),
             )
             cached = _LOCAL_HANDLERS.get(self.entry.entry_id)
             handler = cached[0] if cached and cached[1] == key else None
             if handler is None:
                 handler = LocalIntentHandler(
                     self.hass,
-                    local_llama(self.hass, self.entry.entry_id),
+                    server,
                     IntentSettings(
                         model=key[0],
                         timeout=key[1],
                         fast=key[2],
-                        budget=key[3],
-                        confirm=key[4],
-                        confirm_window=key[5],
+                        model_enabled=key[3],
+                        budget=key[4],
+                        confirm=key[5],
+                        confirm_window=key[6],
+                        filtered=key[7],
+                        area_aliases={
+                            **key[10],
+                            **parse_area_aliases(key[8]),
+                        },
                     ),
                     learned=await async_get_learned(self.hass),
                     on_learned=lambda: async_save_learned(self.hass),
@@ -150,6 +214,8 @@ class UniversalLLMConversation(
                 _LOCAL_HANDLERS[self.entry.entry_id] = (handler, key)
             else:
                 handler.refresh_learned(await async_get_learned(self.hass))
+            if not user_input.conversation_id:
+                user_input = replace(user_input, conversation_id=chat_log.conversation_id)
             local_result = await handler.async_handle(user_input)
             if local_result is not None:
                 return local_result
@@ -172,6 +238,30 @@ class UniversalLLMConversation(
         return await self._async_cloud(user_input, chat_log, settings)
 
 
+    def _async_cloud_failure(
+        self,
+        user_input: conversation.ConversationInput,
+        err: Exception,
+    ) -> conversation.ConversationResult:
+        """Провайдер отказал: говорим причину человеческим языком, без трассировки в ответе."""
+        LOGGER.warning("облачная модель отказала: %s", err)
+        text = str(err)
+        if "429" in text:
+            speech = "Облачная модель упёрлась в лимит запросов. Локально я это не разобрал."
+        elif "401" in text or "403" in text:
+            speech = "Облачную модель не пускают: проверь ключ доступа."
+        elif "404" in text:
+            speech = "Облачная модель не найдена: проверь название модели."
+        else:
+            speech = "Облачная модель не ответила. Повтори ещё раз."
+        response = intent_helper.IntentResponse(language=user_input.language)
+        response.async_set_speech(speech)
+        return conversation.ConversationResult(
+            response=response,
+            conversation_id=user_input.conversation_id,
+            continue_conversation=False,
+        )
+
     async def _async_cloud(
         self,
         user_input: conversation.ConversationInput,
@@ -190,21 +280,24 @@ class UniversalLLMConversation(
             return err.as_conversation_result()
 
         for _ in range(MAX_TOOL_ITERATIONS):
-            message = await request_completion(
-                self.hass,
-                settings[CONF_PROVIDER],
-                settings[CONF_BASE_URL],
-                settings[CONF_API_KEY],
-                settings[CONF_MODEL],
-                completion_messages(chat_log),
-                completion_tools(chat_log),
-                thinking=settings.get(CONF_THINK, False),
-                temperature=settings.get(
-                    CONF_TEMPERATURE,
-                    1.0 if settings[CONF_PROVIDER] == "gemini" else 0.7,
-                ),
-                max_tokens=settings.get(CONF_MAX_TOKENS, DEFAULT_MAX_TOKENS),
-            )
+            try:
+                message = await request_completion(
+                    self.hass,
+                    settings[CONF_PROVIDER],
+                    settings[CONF_BASE_URL],
+                    settings[CONF_API_KEY],
+                    settings[CONF_MODEL],
+                    completion_messages(chat_log),
+                    completion_tools(chat_log),
+                    thinking=settings.get(CONF_THINK, False),
+                    temperature=settings.get(
+                        CONF_TEMPERATURE,
+                        1.0 if settings[CONF_PROVIDER] == "gemini" else 0.7,
+                    ),
+                    max_tokens=settings.get(CONF_MAX_TOKENS, DEFAULT_MAX_TOKENS),
+                )
+            except HomeAssistantError as err:
+                return self._async_cloud_failure(user_input, err)
             content = assistant_content(self.entity_id, message)
             async for _ in chat_log.async_add_assistant_content(content):
                 pass

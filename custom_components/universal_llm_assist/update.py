@@ -28,11 +28,12 @@ MAX_ZIP_SIZE = 5 * 1024 * 1024
 TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 
 
-def _version_tuple(version: str) -> tuple[int, int, int]:
-    match = TAG_RE.fullmatch("v" + version.lstrip("v"))
+def _version_tuple(version: str) -> tuple[int, int, int, int]:
+    base, _, beta = version.partition("-beta.")
+    match = TAG_RE.fullmatch("v" + base.lstrip("v"))
     if match is None:
         raise HomeAssistantError("Invalid release version")
-    return tuple(map(int, match.groups()))
+    return (*map(int, match.groups()), int(beta) if beta else 1000000)
 
 
 async def async_setup_entry(

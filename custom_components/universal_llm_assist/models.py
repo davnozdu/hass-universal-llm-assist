@@ -48,6 +48,27 @@ def _unpack(gz_path: Path, model: ModelFile, target: Path) -> None:
     os.replace(tmp, target)
 
 
+async def _download(session, hass, url: str, path: Path) -> None:
+    """Скачать файл потоком на диск."""
+    async with session.get(url, timeout=aiohttp.ClientTimeout(total=900)) as resp:
+        if resp.status != 200:
+            raise ModelError(f"download failed (HTTP {resp.status})")
+        fh = await hass.async_add_executor_job(path.open, "wb")
+        try:
+            async for block in resp.content.iter_chunked(CHUNK):
+                await hass.async_add_executor_job(fh.write, block)
+        finally:
+            await hass.async_add_executor_job(fh.close)
+
+
+def _direct(url_part: Path, model: ModelFile, target: Path) -> None:
+    """Готовый файл без архива: сверяем хэш и ставим на место."""
+    if _sha256(url_part) != model.sha256:
+        url_part.unlink(missing_ok=True)
+        raise ModelError(f"{model.name}: checksum of the download does not match")
+    os.replace(url_part, target)
+
+
 async def ensure_models(
     hass, session: aiohttp.ClientSession, directory: Path, models: tuple[ModelFile, ...]
 ) -> None:
@@ -56,26 +77,29 @@ async def ensure_models(
     for model in models:
         if await hass.async_add_executor_job(model_ready, directory, model):
             continue
+        target = directory / model.name
+        part = target.with_name(target.name + ".part")
+        if model.url:
+            # Основной путь: прямой файл (HuggingFace), сверяем хэш самого файла.
+            LOGGER.info("Downloading %s", model.url)
+            try:
+                await _download(session, hass, model.url, part)
+                await hass.async_add_executor_job(_direct, part, model, target)
+                continue
+            except (aiohttp.ClientError, TimeoutError, ModelError) as err:
+                LOGGER.warning("Прямая ссылка не сработала (%s), беру архив из релиза", err)
         if not model.gz_sha256:
             raise ModelError(
                 f"{model.name}: no published archive yet, put the file into {directory}"
             )
+        # Запасной путь: gzip из релиза.
         url = f"{RELEASE_URL}{model.name}.gz"
         gz_path = directory / f"{model.name}.gz.part"
         LOGGER.info("Downloading %s", url)
         try:
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=900)) as resp:
-                if resp.status != 200:
-                    raise ModelError(f"{model.name}: download failed (HTTP {resp.status})")
-                fh = await hass.async_add_executor_job(gz_path.open, "wb")
-                try:
-                    async for block in resp.content.iter_chunked(CHUNK):
-                        await hass.async_add_executor_job(fh.write, block)
-                finally:
-                    await hass.async_add_executor_job(fh.close)
-            await hass.async_add_executor_job(_unpack, gz_path, model, directory / model.name)
+            await _download(session, hass, url, gz_path)
+            await hass.async_add_executor_job(_unpack, gz_path, model, target)
         except (aiohttp.ClientError, TimeoutError) as err:
             raise ModelError(f"{model.name}: download failed ({err})") from err
         finally:
             await hass.async_add_executor_job(lambda: gz_path.unlink(missing_ok=True))
-        LOGGER.info("Model %s ready", model.name)

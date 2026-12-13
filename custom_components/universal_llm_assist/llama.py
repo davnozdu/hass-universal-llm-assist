@@ -115,6 +115,9 @@ class LlamaServer:
         self._stderr_task = asyncio.create_task(self._log_stderr(self._proc))
         try:
             await self._wait_healthy()
+        except asyncio.CancelledError:
+            await self._kill()
+            raise
         except (TimeoutError, LlamaError) as err:
             await self._kill()
             raise LlamaError(str(err)) from err

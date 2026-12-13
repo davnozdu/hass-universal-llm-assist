@@ -14,6 +14,9 @@
 
 from __future__ import annotations
 
+import re
+import difflib
+import json
 import time
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -44,22 +47,15 @@ SENSOR_KINDS = {
 }
 
 
-def is_risky_phrase(phrase: str) -> bool:
-    """Отрицание, условие, время («не включай», «завтра», «кроме»): такие фразы не учим и не повторяем из кэша."""
-    from .fast_path import _doubtful, normalize
-
-    return _doubtful(normalize(phrase))
-
-
 def looks_plausible(phrase: str, actions: Iterable[Sequence[Any]], known: Iterable[str]) -> bool:
     """Похоже ли, что вызов вообще про эту фразу.
 
     Повтор три раза подряд ничего не доказывает: модель может трижды одинаково ошибиться.
     Поэтому сверяем домен из фразы с доменом прибора в вызове, а для датчиков — ещё и тип.
     """
-    if is_risky_phrase(phrase):
-        return False
     text = phrase_key(phrase)
+    if re.search(r"\b(?:не|ни|нет|кроме|нельзя)\b", text):
+        return False
     wanted = {
         domain
         for domain, words in DOMAIN_WORDS.items()
@@ -73,6 +69,9 @@ def looks_plausible(phrase: str, actions: Iterable[Sequence[Any]], known: Iterab
         if not entity_id or entity_id in ("all", "last"):
             continue
         domain = str(entity_id).split(".")[0]
+        if domain == "script" and entity_id in ids:
+            # A script can control a player or lights and is named accordingly.
+            return True
         if domain in wanted:
             if domain != "sensor":
                 return True
@@ -86,7 +85,7 @@ def looks_plausible(phrase: str, actions: Iterable[Sequence[Any]], known: Iterab
             haystack = str(entity_id).lower()
             if any(kind in haystack for kind in kinds):
                 return True
-            return False  # спросили температуру, а модель ответила другим датчиком — учить нельзя
+            return False
         return False
     return True
 
@@ -101,8 +100,10 @@ def duplicate_keys(rules: Iterable[Mapping[str, Any]]) -> list[str]:
     by_key = {phrase_key(str(rule["phrase"])): rule for rule in rules}
     groups: dict[tuple, list[str]] = {}
     for key, rule in by_key.items():
+        # Значения бывают списками («свет в туалете и ванной» — entity_ids), поэтому
+        # в ключ идёт JSON-строка: кортеж из списка не хешируется.
         actions = tuple(
-            (str(item[0]), tuple(sorted(dict(item[1]).items())))
+            (str(item[0]), json.dumps(dict(item[1]), sort_keys=True, ensure_ascii=False))
             for item in rule.get("actions") or []
         )
         if not actions:
@@ -122,6 +123,57 @@ def duplicate_keys(rules: Iterable[Mapping[str, Any]]) -> list[str]:
             else:
                 keepers.append(key)
     return doomed
+
+
+# Глаголы, которые меняют смысл на противоположный: «включи» и «выключи» —
+# не одна и та же команда, как бы похоже они ни выглядели по буквам.
+ON_VERBS = frozenset({"включи", "включить", "включай", "вруби", "запусти", "запустить", "подними", "открой"})
+OFF_VERBS = frozenset({"выключи", "выключить", "выключай", "погаси", "потуши", "отключи", "закрой", "опусти"})
+
+# Порог: слова должны совпасть не меньше чем на две трети, а буквы — почти целиком.
+# «Ключи ленту в зале» и «включи ленту в зале» — одна команда, а «включи свет
+# в зале» и «включи ленту в зале» — разные, хотя тоже похожи.
+SIMILARITY_JACCARD = 0.7
+SIMILARITY_LETTERS = 0.8
+SIMILARITY_JACCARD_LOOSE = 0.5
+SIMILARITY_LETTERS_LOOSE = 0.9
+
+
+def _polarity(words: Iterable[str]) -> str | None:
+    found = set(words)
+    on = bool(found & ON_VERBS)
+    off = bool(found & OFF_VERBS)
+    if on and not off:
+        return "on"
+    if off and not on:
+        return "off"
+    return None
+
+
+def similarity(left: str, right: str) -> float:
+    """Насколько две фразы — одна и та же команда.
+
+    Считаем по словам (совпадающая часть) и по буквам (устойчивость к окончаниям
+    и ошибкам распознавания), но противоположные глаголы разводят фразы намеренно.
+    """
+    first, second = phrase_key(left), phrase_key(right)
+    if not first or not second:
+        return 0.0
+    if first == second:
+        return 1.0
+    words_first, words_second = set(first.split()), set(second.split())
+    if ("не" in words_first) != ("не" in words_second) or re.findall(r"\d+", first) != re.findall(r"\d+", second):
+        return 0.0
+    polarity_first, polarity_second = _polarity(words_first), _polarity(words_second)
+    if polarity_first and polarity_second and polarity_first != polarity_second:
+        return 0.0
+    shared = len(words_first & words_second) / len(words_first | words_second)
+    letters = difflib.SequenceMatcher(None, first, second).ratio()
+    if shared >= SIMILARITY_JACCARD and letters >= SIMILARITY_LETTERS:
+        return max(shared, letters)
+    if shared >= SIMILARITY_JACCARD_LOOSE and letters >= SIMILARITY_LETTERS_LOOSE:
+        return max(shared, letters)
+    return 0.0
 
 
 def phrase_key(text: str) -> str:
@@ -159,6 +211,25 @@ class LearnedRules:
             items = [item for item in items if item["status"] == status]
         return sorted(items, key=lambda item: (-item["count"], item["phrase"]))
 
+    def entity_ids(self) -> set[str]:
+        """Все сущности, к которым обращаются выученные фразы.
+
+        Их нельзя терять при любом отборе: выученная команда обязана остаться рабочей.
+        """
+        found: set[str] = set()
+        for rule in self._rules.values():
+            for action in rule.get("actions") or []:
+                if not action:
+                    continue
+                arguments = action[1] if len(action) > 1 else {}
+                for key in ("entity_id", "entity_ids", "script_id", "scene_id"):
+                    value = arguments.get(key) if isinstance(arguments, dict) else None
+                    if isinstance(value, str) and value not in ("all", "last"):
+                        found.add(value)
+                    elif isinstance(value, list):
+                        found.update(str(item) for item in value if item not in ("all", "last"))
+        return found
+
     # --- обучение -----------------------------------------------------
     def record(
         self,
@@ -174,8 +245,10 @@ class LearnedRules:
         if not looks_plausible(phrase, actions, known_entities):
             return None
         key = phrase_key(phrase)
-        if len(key.split()) < 2:
+        if len(key.split()) < 2 and not (key and all(a[0] == "run_script" for a in actions)):
             return None
+        # Тот же смысл другими словами — то же правило: «ключи ленту в зале».
+        key = self._find_key(phrase) or key
         signature = actions_key(actions)
         rule = self._rules.get(key)
         now = time.time()
@@ -198,11 +271,13 @@ class LearnedRules:
             # Модель отвечает по-разному — учить нечему, счётчик начинается заново.
             rule["actions"] = [[item[0], dict(item[1])] for item in actions]
             rule["signature"] = signature
+            rule["explicit"] = 0
             rule["count"] = 1
             rule["status"] = "watching"
             self.dirty = True
             return "watching"
         rule["count"] += 1
+        self.dirty = True
         if rule["count"] >= THRESHOLD and rule["status"] == "watching":
             read_only = all(item[0] in READ_ONLY for item in rule["actions"])
             rule["status"] = "active" if read_only else "pending"
@@ -221,25 +296,29 @@ class LearnedRules:
         Отличается от `record` тем, что не требует отдельного сервиса-подтверждения:
         за правильность поручился сам хозяин дома, а не совпадение с именем прибора.
         """
-        status = self.record(phrase, actions, known_entities)
-        key = phrase_key(phrase)
+        known = list(known_entities)
+        if not actions or not self._entities_ok(actions, known) or not looks_plausible(phrase, actions, known):
+            return None
+        self.record(phrase, actions, known)
+        key = self._find_key(phrase) or phrase_key(phrase)
         rule = self._rules.get(key)
-        if rule is not None and rule["count"] >= THRESHOLD and rule["status"] != "active":
+        if rule is None or rule["signature"] != actions_key(actions):
+            return None
+        rule["explicit"] = rule.get("explicit", 0) + 1
+        self.dirty = True
+        if rule["explicit"] >= THRESHOLD:
             rule["status"] = "active"
-            self.dirty = True
-            return "active"
-        return status
+        return rule["status"]
 
     def unconfirm(self, phrase: str) -> str | None:
-        """Сказали «нет»: снять одно подтверждение (его записали заранее, как «молчание»)."""
-        rule = self._rules.get(phrase_key(phrase))
+        """После отказа правило требует повторной проверки."""
+        key = self._find_key(phrase) or phrase_key(phrase)
+        rule = self._rules.get(key)
         if rule is None:
             return None
-        rule["count"] = max(0, int(rule.get("count", 1)) - 1)
-        if rule["status"] == "active" and rule["count"] < THRESHOLD:
-            rule["status"] = "watching"
+        rule.update(count=0, explicit=0, status="watching")
         self.dirty = True
-        return str(rule["status"])
+        return "watching"
 
     def clear(self) -> int:
         """Сбросить всё выученное и начать с чистого листа."""
@@ -267,8 +346,9 @@ class LearnedRules:
         if rule is None or not actions:
             return False
         signature = actions_key(actions)
-        if rule["signature"] == signature:
+        if rule["signature"] == signature and (active or rule["status"] != "active"):
             return False
+        rule.update(count=0, explicit=0)
         rule["actions"] = [[item[0], dict(item[1])] for item in actions]
         rule["signature"] = signature
         rule["status"] = "active" if active else "pending"
@@ -320,8 +400,40 @@ class LearnedRules:
         return removed
 
     def drop_duplicates(self) -> int:
-        """Убрать правила-близнецы: тот же вызов, та же фраза другими словами."""
-        return self.forget_keys(duplicate_keys(self._rules.values()))
+        """Склеить правила-близнецы: та же команда, та же фраза другими словами.
+
+        «Ключи ленту в зале» и «включи ленту в зале» — одна команда. Счётчики
+        складываются, статус берётся строже: если хоть одно правило было active,
+        склеенное тоже active. Вызовы должны совпадать, иначе склеивать нечего.
+        """
+        removed = self.forget_keys(duplicate_keys(self._rules.values()))
+        merged = 0
+        keys = list(self._rules)
+        for index, left in enumerate(keys):
+            if left not in self._rules:
+                continue
+            for right in keys[index + 1 :]:
+                if right not in self._rules:
+                    continue
+                if similarity(left, right) <= 0:
+                    continue
+                first, second = self._rules[left], self._rules[right]
+                if first.get("signature") != second.get("signature"):
+                    continue
+                survivor = left if first.get("count", 1) >= second.get("count", 1) else right
+                other = right if survivor == left else left
+                keep, drop = self._rules[survivor], self._rules[other]
+                keep["explicit"] = int(keep.get("explicit", 0)) + int(drop.get("explicit", 0))
+                keep["count"] = int(keep.get("count", 1)) + int(drop.get("count", 1))
+                if drop.get("status") == "active":
+                    keep["status"] = "active"
+                keep["first_seen"] = min(keep.get("first_seen", 0), drop.get("first_seen", 0))
+                keep["last_seen"] = max(keep.get("last_seen", 0), drop.get("last_seen", 0))
+                self._rules.pop(other, None)
+                merged += 1
+        if merged:
+            self.dirty = True
+        return removed + merged
 
     def forget(self, phrase: str) -> bool:
         key = phrase_key(phrase)
@@ -332,10 +444,23 @@ class LearnedRules:
         return True
 
     # --- применение ---------------------------------------------------
+    def _find_key(self, phrase: str) -> str | None:
+        """Ключ правила: точный, иначе самый похожий из уже записанных."""
+        key = phrase_key(phrase)
+        if key in self._rules:
+            return key
+        best_key, best_score = None, 0.0
+        for known in self._rules:
+            score = similarity(phrase, known)
+            if score > best_score:
+                best_key, best_score = known, score
+        return best_key if best_score > 0 else None
+
     def lookup(self, phrase: str, known_entities: Iterable[str]) -> list[tuple[str, dict]] | None:
         """Готовые вызовы, если фраза выучена и правило безопасно применить."""
-        rule = self._rules.get(phrase_key(phrase))
-        if rule is None or rule["status"] != "active" or is_risky_phrase(phrase):
+        key = self._find_key(phrase)
+        rule = self._rules.get(key) if key is not None else None
+        if rule is None or rule["status"] != "active":
             return None
         actions = [(item[0], dict(item[1])) for item in rule["actions"]]
         if not self._entities_ok(actions, known_entities):
@@ -347,6 +472,10 @@ class LearnedRules:
     def _entities_ok(actions: Iterable[Sequence[Any]], known: Iterable[str]) -> bool:
         ids = set(known)
         for _, arguments in actions:
+            if "entity_ids" in arguments:
+                targets = arguments["entity_ids"]
+                if not isinstance(targets, list) or not targets or any(i not in ids for i in targets):
+                    return False
             for name in ("entity_id", "script_id", "scene_id"):
                 value = arguments.get(name)
                 if value in (None, "all", "last"):

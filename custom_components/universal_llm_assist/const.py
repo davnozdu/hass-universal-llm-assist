@@ -1,7 +1,7 @@
 """Constants for Universal LLM Assist."""
 
 DOMAIN = "universal_llm_assist"
-VERSION = "0.3.0"
+VERSION = "0.4.0-beta.4"
 
 CONF_PROVIDER = "provider"
 CONF_BASE_URL = "base_url"
@@ -27,6 +27,14 @@ CONF_LOCAL_BUDGET = "local_intent_budget"
 # второй движок (llama-server-vulkan) и передаётся в llama.cpp как -ngl.
 CONF_LOCAL_GPU = "local_gpu_layers"
 CONF_LOCAL_FAST = "local_intent_fast"
+# Что модель видит: только приборы, которыми реально управляют голосом.
+# Служебные поля (config/diagnostic), дубли медиаплееров OwnTone и датчики, кроме
+# температуры, влажности и CO2, в промпт не попадают — список короче, ошибок меньше.
+CONF_LOCAL_FILTER = "local_only_controllable"
+CONF_AREA_ALIASES = "local_area_aliases"
+# Второй этап — маленькая локальная модель. Выключенный этап не поднимает
+# llama-server вовсе: фраза идёт в кэш команд или сразу в облако.
+CONF_LOCAL_MODEL_ENABLED = "local_intent_model_enabled"
 # Явное подтверждение: после команды ассистент спрашивает «Верно?» и ждёт ответа.
 CONF_LOCAL_CONFIRM = "local_confirm_explicit"
 CONF_CONFIRM_WINDOW = "local_confirm_window"

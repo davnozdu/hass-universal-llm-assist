@@ -7,6 +7,8 @@ import voluptuous as vol
 from homeassistant.core import CoreState, HomeAssistant, HomeAssistantError, ServiceCall, callback
 from homeassistant.helpers.storage import Store
 
+import asyncio
+from copy import deepcopy
 import logging
 from pathlib import Path
 from typing import Any
@@ -15,8 +17,10 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
     CONF_LEARNED_REVIEW,
+    CONF_LOCAL_FILTER,
     CONF_LOCAL_GPU,
     CONF_LOCAL_MODEL,
+    CONF_LOCAL_MODEL_ENABLED,
     CONF_LOCAL_TIMEOUT,
     CONF_PROVIDER,
     DOMAIN,
@@ -51,20 +55,28 @@ async def async_get_learned(hass: HomeAssistant) -> LearnedRules:
     rules = state.get("learned")
     if rules is not None:
         return rules
-    store = Store(hass, 1, LEARNED_STORE)
-    saved = await store.async_load() or {}
-    rules = LearnedRules(saved.get("rules") if isinstance(saved, dict) else None)
-    rules.store = store
-    state["learned"] = rules
-    return rules
+    async with state.setdefault("learned_lock", asyncio.Lock()):
+        if "learned" not in state:
+            store = Store(hass, 1, LEARNED_STORE)
+            saved = await store.async_load() or {}
+            rules = LearnedRules(saved.get("rules") if isinstance(saved, dict) else None)
+            rules.store = store
+            state["learned"] = rules
+        return state["learned"]
 
 
 async def async_save_learned(hass: HomeAssistant) -> None:
-    rules = hass.data.get(DOMAIN, {}).get("learned")
-    if rules is None or not rules.dirty:
-        return
-    await rules.store.async_save({"rules": rules.as_dict()})
-    rules.dirty = False
+    state = hass.data.get(DOMAIN, {})
+    async with state.setdefault("learned_lock", asyncio.Lock()):
+        rules = state.get("learned")
+        while rules is not None and rules.dirty:
+            snapshot = deepcopy(rules.as_dict())
+            rules.dirty = False
+            try:
+                await rules.store.async_save({"rules": snapshot})
+            except (Exception, asyncio.CancelledError):
+                rules.dirty = True
+                raise
 
 
 async def _async_learned_service(call) -> dict:
@@ -88,6 +100,10 @@ async def _async_learned_service(call) -> dict:
         from .review import async_review_learned
 
         return await async_review_learned(hass)
+    if action == "dedupe":
+        merged = rules.drop_duplicates()
+        await async_save_learned(hass)
+        return {"merged": merged, "rules": rules.rules()}
     if action == "approve":
         if not rules.approve(phrase):
             raise HomeAssistantError(f"Не нашёл выученную фразу: {phrase}")
@@ -166,7 +182,9 @@ async def async_start_llama(
     return server
 
 
-async def _async_prepare_selector(hass: HomeAssistant) -> None:
+async def _async_prepare_selector(
+    hass: HomeAssistant, filtered: bool = True
+) -> None:
     """Обучить модель выбора устройства на устройствах этого дома (если нужно)."""
     from .intent_agent import entities_of
     from .selector import default_path, house_hash, reset, save, selector, train, use
@@ -175,12 +193,12 @@ async def _async_prepare_selector(hass: HomeAssistant) -> None:
     if hass.state is not CoreState.running:
         # Реестр состояний заполняется после старта: иначе модель обучится на пустом доме.
         async def _later(_event: Any) -> None:
-            await _async_prepare_selector(hass)
+            await _async_prepare_selector(hass, filtered)
 
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _later)
         return
 
-    entities = entities_of(hass)
+    entities = entities_of(hass, filtered)
     if len(entities) < 3:
         return
     house = house_hash(entities)
@@ -192,8 +210,8 @@ async def _async_prepare_selector(hass: HomeAssistant) -> None:
         model = selector()
         if model:
             # Своя модель (например, обученная на большом корпусе) остаётся. Свою же
-            # автосборку переучиваем, если дом успел вырасти.
-            if model.kind != "centroid" or model.devices >= 0.8 * len(entities):
+            # автосборку обновляем при смене состава, имён или комнат.
+            if model.kind != "centroid" or model.house == house:
                 LOGGER.debug("модель выбора устройства: %s устройств", model.devices)
                 return
         pairs = build(entities)
@@ -218,7 +236,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.http.register_view(FishPreviewView(hass))
         state["preview_view_registered"] = True
     await async_get_learned(hass)
-    _schedule_learned_review(hass, entry)
+    if merged_settings(entry.data, entry.options).get(CONF_PROVIDER) == LOCAL_PROVIDER:
+        _schedule_learned_review(hass, entry)
     if not state.get("learned_panel"):
         from .panel import LearnedPanelView, async_register_panel
 
@@ -234,7 +253,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             schema=vol.Schema(
                 {
                     vol.Required("action"): vol.In(
-                        ["list", "search", "approve", "forget", "reset", "review"]
+                        ["list", "search", "approve", "forget", "reset", "review", "dedupe"]
                     ),
                     vol.Optional("phrase", default=""): str,
                     vol.Optional("query", default=""): str,
@@ -245,21 +264,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         state["learned_service"] = True
     settings = merged_settings(entry.data, entry.options)
-    if settings.get(CONF_PROVIDER) == LOCAL_PROVIDER:
+    # Второй этап выключен — не поднимаем llama-server вовсе: ни процессора, ни памяти.
+    if settings.get(CONF_PROVIDER) == LOCAL_PROVIDER and settings.get(
+        CONF_LOCAL_MODEL_ENABLED, True
+    ):
         state.setdefault("llama", {})
         entry.async_create_background_task(
             hass,
             _async_prepare_llama(hass, entry, settings),
             f"{DOMAIN} local intent warm-up",
         )
-    if settings.get(CONF_LOCAL_ENABLED):
+    if settings.get(CONF_PROVIDER) == LOCAL_PROVIDER:
         # Модель выбора устройства тренируется на этом доме и лежит в .storage:
         # чужих весов в поставке нет. Чтение и обучение — в фоновом потоке.
         entry.async_create_background_task(
             hass,
-            _async_prepare_selector(hass),
+            _async_prepare_selector(
+                hass, bool(settings.get(CONF_LOCAL_FILTER, True))
+            ),
             f"{DOMAIN} selector",
         )
+    if settings.get(CONF_LOCAL_ENABLED):
         runtime = LocalVoiceRuntime(hass, settings)
         state.setdefault("local", {})[entry.entry_id] = runtime
         # Models (first time) and the recognizer load in the background; the agent is ready at once.
@@ -295,6 +320,7 @@ def _schedule_learned_review(hass: HomeAssistant, entry: ConfigEntry) -> None:
             async_track_time_interval(hass, _run, timedelta(hours=hours))
         )
         state["learned_review_scheduled"] = True
+        entry.async_on_unload(lambda: state.pop("learned_review_scheduled", None))
         LOGGER.warning("Проверка выученных команд включена: каждые %s ч", hours)
 
     if hass.is_running:
@@ -302,7 +328,7 @@ def _schedule_learned_review(hass: HomeAssistant, entry: ConfigEntry) -> None:
     else:
         from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 
-        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _start)
+        entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _start))
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -379,7 +405,8 @@ async def _async_prime_model(
         ),
     )
     try:
-        entities = entities_of(hass)
+        rules = await async_get_learned(hass)
+        entities = entities_of(hass, bool(settings.get(CONF_LOCAL_FILTER, True)), rules.entity_ids())
         prompt = system_prompt(entities)
         LOGGER.warning(
             "Прогрев модели: %d устройств, промпт %d символов",

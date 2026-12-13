@@ -248,6 +248,34 @@ static void ru_num_under1000(uint32_t n, int fem, char *dst, size_t *pos, size_t
 
 static void ru_number(uint64_t n, char *dst, size_t *pos, size_t cap) {
     if (n == 0) { append_str(dst, pos, cap, "н+оль"); return; }
+    if (n >= 1000000000000000000ULL) {
+        uint32_t q = (uint32_t)(n / 1000000000000000000ULL); n %= 1000000000000000000ULL;
+        ru_num_under1000(q, 0, dst, pos, cap);
+        uint32_t q10 = q % 10, q100 = q % 100;
+        append_str(dst, pos, cap, (q10 == 1 && q100 != 11) ? " квинтилли+он" : (q10 >= 2 && q10 <= 4 && (q100 < 12 || q100 > 14)) ? " квинтилли+она" : " квинтилли+онов");
+        if (n) append_str(dst, pos, cap, " ");
+    }
+    if (n >= 1000000000000000ULL) {
+        uint32_t quad = (uint32_t)(n / 1000000000000000ULL); n %= 1000000000000000ULL;
+        ru_num_under1000(quad, 0, dst, pos, cap);
+        uint32_t quad10 = quad % 10, quad100 = quad % 100;
+        append_str(dst, pos, cap, (quad10 == 1 && quad100 != 11) ? " квадрилли+он" : (quad10 >= 2 && quad10 <= 4 && (quad100 < 12 || quad100 > 14)) ? " квадрилли+она" : " квадрилли+онов");
+        if (n) append_str(dst, pos, cap, " ");
+    }
+    if (n >= 1000000000000ULL) {
+        uint32_t t = (uint32_t)(n / 1000000000000ULL); n %= 1000000000000ULL;
+        ru_num_under1000(t, 0, dst, pos, cap);
+        uint32_t t10 = t % 10, t100 = t % 100;
+        append_str(dst, pos, cap, (t10 == 1 && t100 != 11) ? " трилли+он" : (t10 >= 2 && t10 <= 4 && (t100 < 12 || t100 > 14)) ? " трилли+она" : " трилли+онов");
+        if (n) append_str(dst, pos, cap, " ");
+    }
+    if (n >= 1000000000ULL) {
+        uint32_t b = (uint32_t)(n / 1000000000ULL); n %= 1000000000ULL;
+        ru_num_under1000(b, 0, dst, pos, cap);
+        uint32_t b10 = b % 10, b100 = b % 100;
+        append_str(dst, pos, cap, (b10 == 1 && b100 != 11) ? " миллиард" : (b10 >= 2 && b10 <= 4 && (b100 < 12 || b100 > 14)) ? " миллиард+а" : " миллиард+ов");
+        if (n) append_str(dst, pos, cap, " ");
+    }
     if (n >= 1000000) {
         uint32_t m = (uint32_t)(n / 1000000); n %= 1000000;
         ru_num_under1000(m, 0, dst, pos, cap);
@@ -368,10 +396,16 @@ static void normalize_and_stress(const stress_dict_t *dict, const char *in, char
         /* Numbers */
         if (cp >= '0' && cp <= '9') {
             uint64_t val = 0;
-            int digs = 0;
-            while (*p >= '0' && *p <= '9' && digs < 9) {
-                val = val * 10 + (uint64_t)(*p - '0');
-                p++; digs++;
+            while (*p >= '0' && *p <= '9') {
+                uint64_t digit = (uint64_t)(*p - '0');
+                if (val > (UINT64_MAX - digit) / 10) {
+                    val = UINT64_MAX;
+                    p++;
+                    while (*p >= '0' && *p <= '9') p++;
+                    break;
+                }
+                val = val * 10 + digit;
+                p++;
             }
             ru_number(val, out, &opos, ocap);
             if (*p == '%') { append_str(out, &opos, ocap, " проц+ент"); p++; }
@@ -381,7 +415,8 @@ static void normalize_and_stress(const stress_dict_t *dict, const char *in, char
         /* Cyrillic word (including explicit '+' stress markers) */
         if (is_ru_letter(cp) || cp == '+') {
             const char *wstart = p;
-            while (*p) {
+            /* Match process_word's codepoint limit and handle the rest on the next pass. */
+            for (int count = 0; *p && count < 126; count++) {
                 uint32_t wcp;
                 int ws = utf8_decode(p, &wcp);
                 if (is_ru_letter(wcp) || wcp == '+') p += ws;
