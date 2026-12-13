@@ -104,6 +104,55 @@ async def _async_learned_service(call) -> dict:
         merged = rules.drop_duplicates()
         await async_save_learned(hass)
         return {"merged": merged, "rules": rules.rules()}
+    if action == "targets":
+        from .intent_agent import entities_of
+
+        entities = entities_of(hass, filtered=False)
+        return {
+            "targets": [
+                {
+                    "entity_id": item.entity_id,
+                    "name": item.name,
+                    "domain": item.domain,
+                    "area": item.area or "",
+                }
+                for item in entities
+                if item.domain != "sensor"
+            ]
+        }
+    if action == "save":
+        entity_id = str(call.data.get("entity_id") or "").strip()
+        service = str(call.data.get("service") or "").strip()
+        old_phrase = str(call.data.get("old_phrase") or "").strip() or None
+        raw_actions = call.data.get("actions")
+        if raw_actions:
+            actions = [(str(item[0]), dict(item[1])) for item in raw_actions]
+        else:
+            if not entity_id or "." not in entity_id:
+                raise HomeAssistantError("Выберите скрипт или устройство")
+            if hass.states.get(entity_id) is None:
+                raise HomeAssistantError(f"Сущность не найдена: {entity_id}")
+            domain = entity_id.split(".", 1)[0]
+            if domain == "script":
+                actions = [("run_script", {"script_id": entity_id})]
+            elif domain == "scene":
+                actions = [("activate_scene", {"scene_id": entity_id})]
+            elif domain == "button":
+                actions = [("set_device_state", {"entity_id": entity_id, "service": "press"})]
+            elif domain == "vacuum":
+                actions = [("set_device_state", {"entity_id": entity_id, "service": service or "start"})]
+            elif domain == "cover":
+                actions = [("set_device_state", {"entity_id": entity_id, "service": service or "open"})]
+            elif domain == "media_player" and service in ("play_pause", "volume_up", "volume_down", "next", "prev"):
+                actions = [("media_control", {"entity_id": entity_id, "action": service})]
+            else:
+                actions = [("set_device_state", {"entity_id": entity_id, "service": service or "turn_on"})]
+        try:
+            rules.upsert(phrase, actions, old_phrase=old_phrase, active=True)
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+        await async_save_learned(hass)
+        return {"rules": rules.rules()}
     if action == "approve":
         if not rules.approve(phrase):
             raise HomeAssistantError(f"Не нашёл выученную фразу: {phrase}")
@@ -183,9 +232,11 @@ async def async_start_llama(
 
 
 async def _async_prepare_selector(
-    hass: HomeAssistant, filtered: bool = True
+    hass: HomeAssistant, filtered: bool = True, area_aliases_raw: str = ""
 ) -> None:
     """Обучить модель выбора устройства на устройствах этого дома (если нужно)."""
+    from .conversation import area_alias_map
+    from .fast_path import parse_area_aliases
     from .intent_agent import entities_of
     from .selector import default_path, house_hash, reset, save, selector, train, use
     from .synthetic import build
@@ -193,7 +244,7 @@ async def _async_prepare_selector(
     if hass.state is not CoreState.running:
         # Реестр состояний заполняется после старта: иначе модель обучится на пустом доме.
         async def _later(_event: Any) -> None:
-            await _async_prepare_selector(hass, filtered)
+            await _async_prepare_selector(hass, filtered, area_aliases_raw)
 
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _later)
         return
@@ -201,7 +252,12 @@ async def _async_prepare_selector(
     entities = entities_of(hass, filtered)
     if len(entities) < 3:
         return
-    house = house_hash(entities)
+    try:
+        from_registry = area_alias_map(hass)
+    except (TypeError, KeyError, AttributeError):
+        from_registry = {}
+    area_aliases = {**from_registry, **parse_area_aliases(area_aliases_raw)}
+    house = house_hash(entities, area_aliases)
     known = {entity.entity_id for entity in entities}
     path = default_path(hass.config.path())
 
@@ -214,7 +270,7 @@ async def _async_prepare_selector(
             if model.kind != "centroid" or model.house == house:
                 LOGGER.debug("модель выбора устройства: %s устройств", model.devices)
                 return
-        pairs = build(entities)
+        pairs = build(entities, area_aliases=area_aliases)
         if not pairs:
             return
         save({**train(pairs), "devices": len(entities)}, path, house)
@@ -253,9 +309,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             schema=vol.Schema(
                 {
                     vol.Required("action"): vol.In(
-                        ["list", "search", "approve", "forget", "reset", "review", "dedupe"]
+                        ["list", "search", "approve", "forget", "reset", "review", "dedupe", "save", "targets"]
                     ),
                     vol.Optional("phrase", default=""): str,
+                    vol.Optional("old_phrase", default=""): str,
+                    vol.Optional("entity_id", default=""): str,
+                    vol.Optional("service", default=""): str,
+                    vol.Optional("actions"): list,
                     vol.Optional("query", default=""): str,
                     vol.Optional("status"): vol.In(["watching", "pending", "active", "broken"]),
                 }
@@ -277,10 +337,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if settings.get(CONF_PROVIDER) == LOCAL_PROVIDER:
         # Модель выбора устройства тренируется на этом доме и лежит в .storage:
         # чужих весов в поставке нет. Чтение и обучение — в фоновом потоке.
+        from .const import CONF_AREA_ALIASES
+
         entry.async_create_background_task(
             hass,
             _async_prepare_selector(
-                hass, bool(settings.get(CONF_LOCAL_FILTER, True))
+                hass,
+                bool(settings.get(CONF_LOCAL_FILTER, True)),
+                str(settings.get(CONF_AREA_ALIASES, "") or ""),
             ),
             f"{DOMAIN} selector",
         )

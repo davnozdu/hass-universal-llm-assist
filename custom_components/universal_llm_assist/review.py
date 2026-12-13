@@ -19,6 +19,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.const import CONF_API_KEY
 
 from .const import (
+    CONF_AREA_ALIASES,
     CONF_BASE_URL,
     CONF_LOCAL_MODEL,
     CONF_LOCAL_FAST,
@@ -31,9 +32,11 @@ from .const import (
     LOCAL_PROVIDER,
     LOCAL_TIMEOUT,
 )
+from .conversation import area_alias_map
+from .fast_path import parse_area_aliases
 from .intent_agent import IntentSettings, LocalIntentHandler, entities_of
 from .intents import Entity
-from .learned import READ_ONLY, actions_key
+from .learned import READ_ONLY, THRESHOLD, actions_key
 from .settings import merged_settings
 
 LOGGER = logging.getLogger(__name__)
@@ -122,10 +125,16 @@ async def _fresh_answer(
             timeout=int(settings.get(CONF_LOCAL_TIMEOUT, LOCAL_TIMEOUT)),
             fast=bool(settings.get(CONF_LOCAL_FAST, True)),
             model_enabled=bool(settings.get(CONF_LOCAL_MODEL_ENABLED, True)),
+            area_aliases={
+                **area_alias_map(hass),
+                **parse_area_aliases(settings.get(CONF_AREA_ALIASES, "")),
+            },
         ),
     )
     actions = await handler.async_dry_run(phrase, entities)
-    return [(item.name, item.arguments) for item in actions] if actions else None
+    if actions:
+        return [(item.name, item.arguments) for item in actions]
+    return await _cloud_answer(hass, phrase, entities)
 
 
 async def _cloud_answer(
@@ -223,8 +232,8 @@ async def _async_review_locked(hass: HomeAssistant) -> dict:
         if rule != previous or rule not in rules.rules():
             continue
         if not fresh:
-            # Модель не уверена: правило не удаляем, но и не применяем.
-            if rule["status"] == "active":
+            # Правило, трижды подтверждённое человеком, не снимаем только из-за неуверенности модели.
+            if rule["status"] == "active" and int(rule.get("explicit") or 0) < THRESHOLD:
                 rules.replace(phrase, stored, active=False)
                 doubted.append(phrase)
             continue

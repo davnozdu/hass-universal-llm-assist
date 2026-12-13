@@ -8,6 +8,7 @@ resolved by :mod:`fast_path` without touching the model at all.
 from __future__ import annotations
 
 import asyncio
+import difflib
 import json
 import logging
 import math
@@ -52,11 +53,15 @@ from .fast_path import (
     mentions_light,
     names_place,
     place_words,
+    room_hit,
+    score as fast_score,
     sensor_kinds,
 )
 from .intents import (
+    BUTTON_SERVICES,
     COVER_SERVICES,
     DOMAINS,
+    VACUUM_SERVICES,
     is_service_sensor,
     usable_for_voice,
     collapse_duplicates,
@@ -318,6 +323,24 @@ class LocalIntentHandler:
             return answer
 
         phrase = user_input.text
+        # Выученное и подтверждённое (active) правило имеет высший приоритет:
+        # после 3 подтверждений команда выполняется сразу и больше не спрашивает «Верно?».
+        if self._learned is not None:
+            known = self._learned.lookup(phrase, [item.entity_id for item in entities])
+            if known:
+                LOGGER.debug("learned rule: %s", phrase)
+                actions = [Action(name, dict(arguments)) for name, arguments in known]
+                result = await self._async_run_actions(
+                    user_input,
+                    actions,
+                    entities,
+                    phrase,
+                    learn=False,
+                    ask=False,
+                )
+                if result is not None:
+                    return result
+
         normalized = apply_area_aliases(text, self._settings.area_aliases)
         if mentions_light(normalized) and light_only_phrase(normalized):
             unknown = [word for word in place_words(normalized)
@@ -349,30 +372,9 @@ class LocalIntentHandler:
 
         if fast:
             LOGGER.debug("fast path: %s", phrase)
-            known = (
-                self._learned.lookup(phrase, [item.entity_id for item in entities])
-                if self._learned is not None
-                else None
-            )
             return await self._async_run_actions(
-                user_input, fast, entities, phrase, approved=known
+                user_input, fast, entities, phrase
             )
-
-        if self._learned is not None:
-            known = self._learned.lookup(phrase, [item.entity_id for item in entities])
-            if known:
-                LOGGER.debug("learned rule: %s", phrase)
-                actions = [Action(name, dict(arguments)) for name, arguments in known]
-                result = await self._async_run_actions(
-                    user_input,
-                    actions,
-                    entities,
-                    phrase,
-                    learn=False,
-                    ask=False,
-                )
-                if result is not None:
-                    return result
 
         actions = await self._async_model_actions(phrase, entities)
         if not actions:
@@ -445,8 +447,17 @@ class LocalIntentHandler:
                 service = args.get("service")
                 if service in COVER_SERVICES:
                     allowed = {"cover"}
+                elif service in ("start", "stop", "pause", "return_to_base"):
+                    allowed = {"vacuum"}
+                elif service == "press":
+                    allowed = {"button"}
                 elif service in SERVICES:
-                    allowed = {"light", "switch", "fan", "climate", "media_player", "input_boolean"}
+                    allowed = {
+                        "light", "switch", "fan", "humidifier", "climate",
+                        "media_player", "input_boolean", "vacuum",
+                    }
+                    if service == "turn_on":
+                        allowed.add("button")
                 else:
                     raise ValueError("unknown service")
                 spare = args.pop("fallback_ids", None)
@@ -500,6 +511,9 @@ class LocalIntentHandler:
         try:
             actions = self._validated(user_input.conversation_id, actions, entities, phrase)
         except (ValueError, KeyError, TypeError, OverflowError):
+            if short:
+                # Локальная модель ошиблась в вызове — отдаём на 3-й шаг (облако).
+                return None
             return self._result(user_input, "Уточните команду и название прибора.")
         if approved and approved == [(a.name, a.arguments) for a in actions]:
             ask = learn = False
@@ -527,7 +541,10 @@ class LocalIntentHandler:
         # Без вопроса сессию не держим: иначе колонка продолжает слушать и «висит».
         return self._result(user_input, text, keep=ask)
 
-    CONTROLLABLE_DOMAINS = ("light", "switch", "fan", "media_player", "climate", "input_boolean")
+    CONTROLLABLE_DOMAINS = (
+        "light", "switch", "fan", "humidifier", "media_player", "climate",
+        "input_boolean", "vacuum", "cover", "script", "scene", "button",
+    )
 
     def controllable_states(self) -> dict[str, dict[str, Any]]:
         """Снимок состояния приборов до облачной попытки: по нему видно, что она сделала."""
@@ -542,6 +559,7 @@ class LocalIntentHandler:
                 "brightness": state.attributes.get("brightness"),
                 "volume": state.attributes.get("volume_level"),
                 "temperature": state.attributes.get("temperature"),
+                "last_triggered": state.attributes.get("last_triggered"),
             }
         return result
 
@@ -556,8 +574,6 @@ class LocalIntentHandler:
         Действия облака нам не видны, поэтому берём разницу состояний до и после:
         так подтверждённая фраза попадёт в кэш вместе с настоящими вызовами.
         """
-        if not self._settings.confirm:
-            return
         # Do not attribute unrelated changes from other automations to this request.
         context_id = getattr(getattr(user_input, "context", None), "id", None)
         if not context_id:
@@ -566,21 +582,58 @@ class LocalIntentHandler:
         snapshot: list[dict[str, Any]] = []
         for entity_id, previous in before.items():
             state = self.hass.states.get(entity_id)
-            if state is None or state.state == previous["state"]:
+            if state is None:
                 continue
             if context_id not in (state.context.id, state.context.parent_id):
                 continue
+            domain = entity_id.split(".", 1)[0]
+            if domain == "script":
+                if state.attributes.get("last_triggered") != previous.get("last_triggered") or state.state != previous["state"]:
+                    changed.append(("run_script", {"script_id": entity_id}))
+                continue
+            if domain == "scene":
+                if state.state != previous["state"]:
+                    changed.append(("activate_scene", {"scene_id": entity_id}))
+                continue
+            if domain == "button":
+                if state.state != previous["state"]:
+                    changed.append(("set_device_state", {"entity_id": entity_id, "service": "press"}))
+                continue
+            if state.state == previous["state"]:
+                continue
+            if domain == "vacuum":
+                if state.state == "cleaning":
+                    changed.append(("set_device_state", {"entity_id": entity_id, "service": "start"}))
+                    snapshot.append(previous)
+                elif state.state in ("returning", "docked"):
+                    changed.append(("set_device_state", {"entity_id": entity_id, "service": "return_to_base"}))
+                    snapshot.append(previous)
+                elif state.state == "paused":
+                    changed.append(("set_device_state", {"entity_id": entity_id, "service": "pause"}))
+                    snapshot.append(previous)
+                continue
+            if domain == "cover":
+                if state.state in ("open", "opening"):
+                    changed.append(("set_device_state", {"entity_id": entity_id, "service": "open"}))
+                    snapshot.append(previous)
+                elif state.state in ("closed", "closing"):
+                    changed.append(("set_device_state", {"entity_id": entity_id, "service": "close"}))
+                    snapshot.append(previous)
+                continue
             if state.state not in ("on", "off") or previous["state"] not in ("on", "off"):
                 continue
-            service = (
-                "turn_on"
-                if state.state in ("on", "playing")
-                else "turn_off"
-            )
+            service = "turn_on" if state.state == "on" else "turn_off"
             arguments: dict[str, Any] = {"entity_id": entity_id, "service": service}
             changed.append(("set_device_state", arguments))
             snapshot.append(previous)
         if not changed:
+            return
+        if not self._settings.confirm:
+            if self._learned is not None:
+                entities = entities_of(self.hass, filtered=False)
+                self._learned.record(user_input.text, changed, [item.entity_id for item in entities])
+                if self._learned.dirty and self._on_learned is not None:
+                    await self._on_learned()
             return
         self._remember_confirm(
             user_input.conversation_id or "", user_input.text, changed, snapshot
@@ -591,6 +644,50 @@ class LocalIntentHandler:
             result.response.async_set_speech(f"{plain} Верно?")
             result.continue_conversation = True
         LOGGER.warning("облако изменило %s приборов, жду подтверждения", len(changed))
+
+    @staticmethod
+    def _select_prompt_entities(
+        phrase: str,
+        entities: list[Entity],
+        area_aliases: dict[str, str] | None = None,
+        limit: int = 45,
+    ) -> list[Entity]:
+        """Узкий релевантный список для маленькой 270M-модели: быстрее и меньше галлюцинаций."""
+        if len(entities) <= limit:
+            return entities
+        text = apply_area_aliases(normalize(phrase), area_aliases or {})
+        places = place_words(text)
+        picked: list[Entity] = []
+        seen: set[str] = set()
+
+        def add(item: Entity) -> None:
+            if item.entity_id not in seen and len(picked) < limit:
+                seen.add(item.entity_id)
+                picked.append(item)
+
+        # 1. Все скрипты, сцены и пылесосы — их обычно немного, но их чаще всего просят свободными словами.
+        for item in entities:
+            if item.domain in ("script", "scene", "vacuum"):
+                add(item)
+        # 2. Сущности с прямым совпадением по словам фразы (по убыванию score).
+        scored = sorted(
+            ((fast_score(item, text), item) for item in entities if item.entity_id not in seen),
+            key=lambda pair: pair[0],
+            reverse=True,
+        )
+        for val, item in scored:
+            if val > 0:
+                add(item)
+        # 3. Сущности из упомянутой комнаты.
+        for item in entities:
+            if item.area and room_hit(item.area, text):
+                add(item)
+            elif places and any(names_place(item, p) for p in places):
+                add(item)
+        # 4. Добиваем до лимита по приоритету доменов.
+        for item in entities:
+            add(item)
+        return picked
 
     async def _async_model_actions(self, phrase: str, entities: list[Entity]) -> list[Action] | None:
         """Спросить локальную модель. None — она не ответила или это не команда дому."""
@@ -603,12 +700,18 @@ class LocalIntentHandler:
             # Вопрос не про дом: локальная модель на таком придумывает вызов прибора.
             LOGGER.debug("не команда дому, модель не спрашиваем: %s", phrase)
             return None
+        prompt_entities = self._select_prompt_entities(
+            phrase, entities, self._settings.area_aliases
+        )
         deadline = Deadline(self._settings.budget)
         try:
             async with asyncio.timeout(deadline.remaining()):
                 url = await self._llama.ensure()
                 message = await self._client.async_chat(
-                    url, system_prompt(entities), phrase, timeout=deadline.remaining()
+                    url,
+                    system_prompt(prompt_entities, self._settings.area_aliases),
+                    phrase,
+                    timeout=deadline.remaining(),
                 )
         except (LocalModelError, LlamaError, OSError, TimeoutError) as err:
             LOGGER.warning(
@@ -633,12 +736,26 @@ class LocalIntentHandler:
             actions = parse_calls(content)
             if len(actions) != content.count("call:"):
                 return None
-        # The final id in the prompt may be copied with the sentence's period.
+        # Чиним мелкие огрехи маленькой модели: точка в конце, перепутанный ключ или 1-2 символа в entity_id.
         known = {item.entity_id for item in entities}
         for action in actions:
-            target = action.arguments.get("entity_id")
-            if isinstance(target, str) and target.endswith(".") and target[:-1] in known:
-                action.arguments["entity_id"] = target[:-1]
+            if action.name == "run_script" and "script_id" not in action.arguments and isinstance(action.arguments.get("entity_id"), str):
+                action.arguments["script_id"] = action.arguments.pop("entity_id")
+            if action.name == "activate_scene" and "scene_id" not in action.arguments and isinstance(action.arguments.get("entity_id"), str):
+                action.arguments["scene_id"] = action.arguments.pop("entity_id")
+            for key in ("entity_id", "script_id", "scene_id"):
+                target = action.arguments.get(key)
+                if not isinstance(target, str) or target in ("all", "last") or target in known:
+                    continue
+                if target.endswith(".") and target[:-1] in known:
+                    action.arguments[key] = target[:-1]
+                    continue
+                if "." in target:
+                    dom = target.split(".", 1)[0]
+                    same_dom = [eid for eid in known if eid.startswith(dom + ".")]
+                    close = difflib.get_close_matches(target, same_dom, n=2, cutoff=0.88)
+                    if len(close) == 1:
+                        action.arguments[key] = close[0]
         LOGGER.debug("модель предложила: %s", [(a.name, a.arguments) for a in actions])
         # Вопрос «какая температура на кухне» модель закрывала включением трёх ламп.
         actions = drop_switch_on_question(actions, phrase)
@@ -822,6 +939,14 @@ class LocalIntentHandler:
                     await self.hass.services.async_call(
                         "cover", COVER_SERVICES[service], {ATTR_ENTITY_ID: entity_id}, blocking=True
                     )
+                elif domain == "vacuum" and service in VACUUM_SERVICES:
+                    await self.hass.services.async_call(
+                        "vacuum", VACUUM_SERVICES[service], {ATTR_ENTITY_ID: entity_id}, blocking=True
+                    )
+                elif domain == "button" and service in BUTTON_SERVICES:
+                    await self.hass.services.async_call(
+                        "button", BUTTON_SERVICES[service], {ATTR_ENTITY_ID: entity_id}, blocking=True
+                    )
                 elif service in SERVICES:
                     await self.hass.services.async_call(
                         domain, SERVICES[service], {ATTR_ENTITY_ID: entity_id}, blocking=True
@@ -841,6 +966,11 @@ class LocalIntentHandler:
             "toggle": "Переключил",
             "open": "Открыл",
             "close": "Закрыл",
+            "start": "Запустил",
+            "stop": "Остановил",
+            "pause": "Поставил на паузу",
+            "return_to_base": "Отправил на базу",
+            "press": "Нажал",
         }.get(service, "Готово")
         return f"{verb}: {', '.join(names)}."
 
@@ -985,11 +1115,16 @@ class LocalIntentHandler:
 DOMAIN_PRIORITY = {
     "light": 0,
     "switch": 1,
+    "vacuum": 2,
     "media_player": 2,
     "climate": 3,
+    "fan": 3,
+    "humidifier": 3,
     "cover": 4,
+    "input_boolean": 4,
     "scene": 5,
     "script": 6,
+    "button": 6,
     "sensor": 7,
 }
 # Последняя страховка: если в доме окажется больше устройств, чем влезает в контекст,
@@ -1019,6 +1154,22 @@ def entities_of(
     devices = dr.async_get(hass)
     registry = er.async_get(hass)
     keep_set = keep or set()
+    # Универсальный фильтр настроек техники: если у одного устройства (пылесос, климат,
+    # увлажнитель, медиаплеер, камера) есть 4+ вспомогательных switch/button без кириллицы
+    # и голосовых алиасов, это внутренние настройки прибора, а не отдельные устройства.
+    appliance_devices: set[str] = set()
+    aux_counts: dict[str, int] = {}
+    if filtered:
+        for state in hass.states.async_all(DOMAINS):
+            ent = registry.async_get(state.entity_id)
+            if ent is None or not ent.device_id or ent.disabled_by is not None:
+                continue
+            if state.domain in ("vacuum", "climate", "humidifier", "fan", "media_player", "camera"):
+                appliance_devices.add(ent.device_id)
+            elif state.domain in ("switch", "button"):
+                aux_counts[ent.device_id] = aux_counts.get(ent.device_id, 0) + 1
+    noisy_devices = {dev_id for dev_id in appliance_devices if aux_counts.get(dev_id, 0) >= 4}
+
     rows: list[dict[str, Any]] = []
     for state in hass.states.async_all(DOMAINS):
         if state.domain not in DOMAINS:
@@ -1032,6 +1183,18 @@ def entities_of(
             continue
         entry = registry.async_get(state.entity_id)
         if entry is not None and entry.disabled_by is not None:
+            continue
+        voice_aliases = tuple(str(a) for a in (getattr(entry, "aliases", None) or ()) if isinstance(a, str))
+        display_name = (entry.name if entry is not None else None) or state.attributes.get("friendly_name") or state.entity_id
+        if (
+            filtered
+            and state.entity_id not in keep_set
+            and state.domain in ("switch", "button")
+            and entry is not None
+            and entry.device_id in noisy_devices
+            and not voice_aliases
+            and not re.search(r"[а-яА-ЯёЁ]", str(display_name))
+        ):
             continue
         if (
             filtered

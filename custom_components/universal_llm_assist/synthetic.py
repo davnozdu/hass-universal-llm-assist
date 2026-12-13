@@ -68,6 +68,8 @@ BORING = {
 }
 ACTIONS = {"light", "switch", "fan", "input_boolean", "humidifier", "cover", "climate"}
 SINGLE = {"script", "scene", "button"}
+VACUUM_ON = ("запусти", "включи", "начни", "старт")
+VACUUM_OFF = ("останови", "выключи", "верни на базу", "отправь на базу")
 
 
 def _clean(text: str) -> list[str]:
@@ -116,7 +118,12 @@ def _measure_of(entity: Entity) -> str | None:
     return None
 
 
-def phrases_for(entity: Entity, entities: Sequence[Entity], rng: random.Random) -> list[str]:
+def phrases_for(
+    entity: Entity,
+    entities: Sequence[Entity],
+    rng: random.Random,
+    area_aliases: dict[str, str] | None = None,
+) -> list[str]:
     """Список правдоподобных фраз, которые должны вести именно к этому прибору."""
     area = (entity.area or "").lower()
     words = _device_words(entity, entity.area)
@@ -133,7 +140,13 @@ def phrases_for(entity: Entity, entities: Sequence[Entity], rng: random.Random) 
         index = sorted([entity, *twins], key=lambda item: item.entity_id).index(entity)
         ordinal = {0: "первый", 1: "второй", 2: "третий"}.get(index, "")
 
-    room = prepositional(area) if area else ""
+    rooms: list[str] = []
+    if area:
+        rooms.append(prepositional(area))
+        for alias_word, target_area in (area_aliases or {}).items():
+            if target_area.strip().lower() == area:
+                rooms.append(prepositional(alias_word))
+    room = rooms[0] if rooms else ""
     prep = rng.choice(("в", "на")) if area else ""
     result: list[str] = []
     domain = entity.domain
@@ -141,9 +154,10 @@ def phrases_for(entity: Entity, entities: Sequence[Entity], rng: random.Random) 
     if domain in ACTIONS:
         for verb in (*ON, *OFF):
             for tail in TAIL:
-                if area:
-                    result.append(f"{verb} {name} {prep} {room} {tail}".strip())
-                    result.append(f"{verb} {name} {room} {tail}".strip())
+                if rooms:
+                    for rm in rooms:
+                        result.append(f"{verb} {name} {prep} {rm} {tail}".strip())
+                        result.append(f"{verb} {name} {rm} {tail}".strip())
                 else:
                     result.append(f"{verb} {name} {tail}".strip())
         if area and ordinal:
@@ -151,42 +165,71 @@ def phrases_for(entity: Entity, entities: Sequence[Entity], rng: random.Random) 
                 result.append(f"{verb} {ordinal} {name} {prep} {room}")
         if area:
             for verb in (*ON, *OFF):
-                result.append(f"{verb} {name.split()[0]} {prep} {room}")
+                for rm in rooms:
+                    result.append(f"{verb} {name.split()[0]} {prep} {rm}")
+    elif domain == "vacuum":
+        for verb in (*VACUUM_ON, *VACUUM_OFF):
+            for target in ("пылесос", "робот пылесос", "уборку", name):
+                if target:
+                    result.append(f"{verb} {target}".strip())
     elif domain == "media_player":
         for verb in (*MEDIA["pause"], *MEDIA["louder"], *MEDIA["quieter"], *MEDIA["next"]):
-            if area:
-                result.append(f"{verb} {name} {prep} {room}")
+            if rooms:
+                for rm in rooms:
+                    result.append(f"{verb} {name} {prep} {rm}")
             result.append(f"{verb} {name}")
     elif domain == "sensor":
         measure = _measure_of(entity)
-        if measure and area:
+        if measure and rooms:
             for word in MEASURE[measure]:
-                result.append(f"{word} {prep} {room}")
-                result.append(f"какая {word} {prep} {room}")
-        if area:
-            result.append(f"{name} {prep} {room}")
+                for rm in rooms:
+                    result.append(f"{word} {prep} {rm}")
+                    result.append(f"какая {word} {prep} {rm}")
+        if rooms:
+            for rm in rooms:
+                result.append(f"{name} {prep} {rm}")
         result.append(name)
     elif domain in SINGLE:
-        for verb in ("включи", "запусти", "активируй"):
+        for verb in ("включи", "запусти", "активируй", "нажми"):
             result.append(f"{verb} {name}")
-            if area:
-                result.append(f"{verb} {name} {prep} {room}")
+            if rooms:
+                for rm in rooms:
+                    result.append(f"{verb} {name} {prep} {rm}")
     else:
         result.append(name)
+
+    # Пользовательские голосовые алиасы из реестра Home Assistant (универсально для любого дома).
+    for alias in getattr(entity, "voice_aliases", ()) or ():
+        clean_alias = " ".join(_clean(alias))
+        if not clean_alias:
+            continue
+        if domain in SINGLE:
+            for verb in ("включи", "запусти"):
+                result.append(f"{verb} {clean_alias}")
+            result.append(clean_alias)
+        elif domain == "vacuum":
+            for verb in (*VACUUM_ON, *VACUUM_OFF):
+                result.append(f"{verb} {clean_alias}")
+        else:
+            for verb in ("включи", "выключи"):
+                result.append(f"{verb} {clean_alias}")
 
     return result
 
 
 def build(
-    entities: Sequence[Entity], seed: int = 0, per_entity: int = 18
+    entities: Sequence[Entity],
+    seed: int = 0,
+    per_entity: int = 18,
+    area_aliases: dict[str, str] | None = None,
 ) -> list[tuple[str, str]]:
     """(фраза, entity_id) — обучающая выборка под конкретный дом."""
     rng = random.Random(seed)
     pairs: list[tuple[str, str]] = []
     for entity in entities:
-        if entity.domain not in ACTIONS | SINGLE | {"sensor", "media_player"}:
+        if entity.domain not in ACTIONS | SINGLE | {"sensor", "media_player", "vacuum"}:
             continue
-        rows = phrases_for(entity, entities, rng)
+        rows = phrases_for(entity, entities, rng, area_aliases=area_aliases)
         if not rows:
             continue
         rng.shuffle(rows)

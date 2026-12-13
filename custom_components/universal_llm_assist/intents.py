@@ -69,7 +69,11 @@ def _loose_dict(body: str) -> dict[str, Any]:
         result[key] = value.strip('"').strip("'")
     return result
 
-DOMAINS = ("light", "switch", "climate", "cover", "media_player", "sensor", "script", "scene")
+DOMAINS = (
+    "light", "switch", "climate", "cover", "media_player",
+    "vacuum", "fan", "humidifier", "input_boolean", "button",
+    "sensor", "script", "scene",
+)
 
 # Служебные датчики: заряд батарейки, уровень Wi-Fi, прошивка, аптайм, бэкапы.
 # Голосом о них не спрашивают, а промпт они раздувают на треть и путают модель:
@@ -94,7 +98,10 @@ def is_service_sensor(entity_id: str) -> bool:
     return any(word in name for word in JUNK_SENSOR_WORDS)
 
 
-CONTROLLABLE = ("light", "switch", "climate", "cover", "media_player")
+CONTROLLABLE = (
+    "light", "switch", "climate", "cover", "media_player",
+    "vacuum", "fan", "humidifier", "input_boolean", "button",
+)
 SENSOR_KINDS = {"temperature": "temp", "humidity": "humidity", "carbon_dioxide": "co2"}
 TEMP_UNITS = {"°C": "градуса", "°F": "градуса"}
 
@@ -104,6 +111,12 @@ JUNK_CATEGORIES = ("config", "diagnostic")
 # OwnTone — вывод своего музыкального сервера: каждый такой «плеер» дублирует
 # настоящий телевизор или колонку, и модель путает их по имени комнаты.
 DUPLICATE_ENTITY_PREFIXES = ("media_player.owntone_",)
+
+
+JUNK_BUTTON_WORDS = (
+    "reboot", "restart", "reset", "identify", "update", "firmware",
+    "перезагруз", "сброс", "прошивк", "обновлен",
+)
 
 
 def usable_for_voice(
@@ -125,6 +138,10 @@ def usable_for_voice(
         return False
     if domain == "sensor" and device_class not in SENSOR_KINDS:
         return False
+    if domain == "button":
+        lowered = entity_id.lower()
+        if any(word in lowered for word in JUNK_BUTTON_WORDS):
+            return False
     return True
 
 
@@ -200,6 +217,15 @@ COLORS: dict[str, tuple[int, int, int]] = {
 WHITE: dict[str, int] = {"warm": 2200, "neutral": 4000, "cold": 6500}
 SERVICES = {"turn_on": "turn_on", "turn_off": "turn_off", "toggle": "toggle"}
 COVER_SERVICES = {"open": "open_cover", "close": "close_cover"}
+VACUUM_SERVICES = {
+    "turn_on": "start",
+    "start": "start",
+    "turn_off": "return_to_base",
+    "return_to_base": "return_to_base",
+    "stop": "stop",
+    "pause": "pause",
+}
+BUTTON_SERVICES = {"turn_on": "press", "press": "press"}
 MEDIA_SERVICES = {
     "play_pause": "media_play_pause",
     "next": "media_next_track",
@@ -299,11 +325,20 @@ def split_by_domain(entities: Sequence[Entity]) -> tuple[list[Entity], list[Enti
     return devices, scripts, scenes
 
 
-def system_prompt(entities: Sequence[Entity]) -> str:
+def system_prompt(
+    entities: Sequence[Entity], area_aliases: dict[str, str] | None = None
+) -> str:
     """The same wording the model was trained on."""
     devices, scripts, scenes = split_by_domain(entities)
     parts = [f"Ты — голосовой ассистент умного дома. Устройства: {describe_entities(devices)}."]
-    parts.append("Зоны: " + ", ".join(area_names(devices)) + ".")
+    by_area: dict[str, list[str]] = {}
+    for alias, area in (area_aliases or {}).items():
+        by_area.setdefault(area.strip().lower(), []).append(alias)
+    zones = []
+    for name in area_names(devices):
+        extra = by_area.get(name.strip().lower())
+        zones.append(f"{name} ({', '.join(extra)})" if extra else name)
+    parts.append("Зоны: " + ", ".join(zones) + ".")
     if scripts:
         parts.append("Сценарии: " + describe_entities(scripts) + ".")
     if scenes:
@@ -319,12 +354,12 @@ def tools_schema(entities: Sequence[Entity]) -> list[dict[str, Any]]:
     functions: list[dict[str, Any]] = [
         {
             "name": "set_device_state",
-            "description": "Включить, выключить, переключить прибор; открыть или закрыть шторы и ворота",
+            "description": "Включить, выключить, переключить прибор; открыть или закрыть шторы и ворота; запустить или вернуть на базу пылесос; нажать кнопку",
             "parameters": {
                 "entity_id": ids + ["all", "last"],
                 "area": areas,
-                "domain": ["light", "switch", "climate", "cover", "media_player"],
-                "service": ["turn_on", "turn_off", "toggle", "open", "close"],
+                "domain": list(CONTROLLABLE),
+                "service": ["turn_on", "turn_off", "toggle", "open", "close", "start", "stop", "pause", "return_to_base", "press"],
                 "delay_min": "number",
             },
             "required": ["service"],
@@ -473,6 +508,16 @@ def state_speech(state: Any) -> str:
         return f"{name}: {'открыто' if state.state == 'open' else 'закрыто'}" + (
             f", {position}%" if position is not None else ""
         )
+    if domain == "vacuum":
+        vac_map = {
+            "cleaning": "убирает",
+            "docked": "на базе",
+            "returning": "возвращается на базу",
+            "paused": "на паузе",
+            "idle": "простаивает",
+            "error": "ошибка",
+        }
+        return f"{name}: {vac_map.get(str(state.state).lower(), state.state)}"
     if domain == "light" and state.state == "on":
         brightness = state.attributes.get("brightness")
         if brightness:

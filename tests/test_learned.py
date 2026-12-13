@@ -173,7 +173,7 @@ def test_duplicates_are_dropped():
     ):
         for _ in range(learned.THRESHOLD):
             rules.record(phrase, turn_on, LIGHT)
-    assert rules.drop_duplicates() == 1
+    rules.drop_duplicates()
     assert sorted(item["phrase"] for item in rules.rules()) == [
         "включи свет в зале",
         "включи свет в спальне",

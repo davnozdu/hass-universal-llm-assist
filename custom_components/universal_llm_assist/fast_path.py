@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import difflib
 import logging
 import re
 from collections.abc import Sequence
@@ -43,6 +44,11 @@ TRANSLIT = {
     "fan": "вентилятор",
     "humidifier": "увлажнитель",
     "vacuum": "пылесос",
+    "cleaner": "пылесос",
+    "robot": "робот",
+    "sweep": "уборка",
+    "clean": "уборка",
+    "cleaning": "уборка",
     "nightlight": "ночник",
     "google": "колонка",
     "sony": "сони",
@@ -55,10 +61,12 @@ TRANSLIT = {
 ON_WORDS = (
     "включи", "включ", "вклю", "вруби", "вруб", "зажги", "зажг", "открой",
     "подсвети", "подсвет", "подсв", "уключи", "вкючи", "включите",
+    "запусти", "запустить", "запускай", "начни", "начать", "старт", "стартуй", "нажми", "нажать",
 )
 OFF_WORDS = (
     "выключи", "выключ", "выкл", "выклю", "погаси", "погас", "отключи", "отключ",
     "выруби", "выруб", "потуши", "потуш", "выкючи", "выключите", "закрой", "гаси",
+    "останови", "остановить", "прекрати", "верни на базу", "на базу",
 )
 TOGGLE_WORDS = ("переключи", "переверни", "туда-сюда", "туда сюда", "смени состояние")
 STATUS_WORDS = ("включен", "включён", "горит", "работает", "статус", "состояние", "что с",
@@ -109,41 +117,13 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-_UNITS = {"ноль": 0, "один": 1, "одну": 1, "два": 2, "две": 2, "три": 3, "четыре": 4, "пять": 5, "шесть": 6,
-          "семь": 7, "восемь": 8, "девять": 9, "десять": 10, "одиннадцать": 11, "двенадцать": 12,
-          "тринадцать": 13, "четырнадцать": 14, "пятнадцать": 15, "шестнадцать": 16, "семнадцать": 17,
-          "восемнадцать": 18, "девятнадцать": 19}
-_TENS = {"двадцать": 20, "тридцать": 30, "сорок": 40, "пятьдесят": 50, "шестьдесят": 60, "семьдесят": 70,
-         "восемьдесят": 80, "девяносто": 90}
-_NUMBER_WORDS = {**_UNITS, **_TENS, "сто": 100}
-
-
-def parse_number(words: Sequence[str], start: int) -> tuple[int | None, int]:
-    """Число из цифр или слов («двадцать пять») с позиции start -> (значение, позиция после)."""
-    if start >= len(words):
-        return None, start
-    digits = re.fullmatch(r"(\d{1,4})%?", words[start])
-    if digits:
-        return int(digits.group(1)), start + 1
-    total, previous, index = 0, None, start
-    while index < len(words) and words[index] in _NUMBER_WORDS:
-        value = _NUMBER_WORDS[words[index]]
-        if previous is not None and not (
-            (previous == 100 and value < 100) or (previous in _TENS.values() and 0 < value < 10)
-        ):
-            return None, start
-        total += value
-        previous = value
-        index += 1
-    return (total, index) if index > start else (None, start)
-
-
 def number_from(text: str, default: int | None = None) -> int | None:
-    """«тридцать», «двадцать пять», «30%» -> число (целыми словами, а не подстроками)."""
-    words = normalize(text).split()
-    for index in range(len(words)):
-        value, _ = parse_number(words, index)
-        if value is not None:
+    """«тридцать», «30%», «30 процентов» -> 30."""
+    digits = re.search(r"(\d{1,3})", text)
+    if digits:
+        return int(digits.group(1))
+    for word, value in NUMBERS.items():
+        if word in text:
             return value
     return default
 
@@ -167,6 +147,9 @@ EXTRA_ALIASES = {
     "ceiling": ["люстра", "люстру", "потолок", "верхний свет"],
     "sunrise": ["рассвет"],
     "rice": ["рис"],
+    "vacuum": ["пылесос", "робот пылесос", "уборка", "уборку"],
+    "robot_cleaner": ["пылесос", "робот пылесос", "уборка", "уборку"],
+    "start_sweep": ["уборка", "уборку", "пылесос"],
 }
 
 
@@ -199,6 +182,8 @@ def aliases(entity: Entity) -> tuple[str, ...]:
         if key in slug:
             # Общие слова («лампа», «свет») не выделяют прибор: их отбрасываем.
             words.extend(word for word in extra if normalize(word) not in GENERIC)
+    if entity.domain == "vacuum":
+        words.extend(("пылесос", "робот пылесос", "уборка", "уборку"))
     if entity.area:
         # Комната как отдельное слово + домен: «кухня light». `explains` смотрит слова
         # по отдельности, поэтому «в кухне» находится, а счёт не раздувается.
@@ -217,7 +202,7 @@ def stem(word: str) -> str:
 
 
 def word_hit(alias_word: str, phrase_words: set[str]) -> bool:
-    """Слово названия совпало с каким-то словом фразы (по корню)."""
+    """Слово названия совпало с каким-то словом фразы (по корню или с допуском на ошибку ASR)."""
     if len(alias_word) < 3:
         return alias_word in phrase_words
     # «лампа», «свет», «освещение» — одно и то же просьба: «включи лампу в зале»
@@ -225,7 +210,14 @@ def word_hit(alias_word: str, phrase_words: set[str]) -> bool:
     if alias_word in LIGHT_SYNONYMS and phrase_words & LIGHT_SYNONYMS:
         return True
     root = stem(alias_word)
-    return any(word == alias_word or word.startswith(root) for word in phrase_words)
+    if any(word == alias_word or word.startswith(root) for word in phrase_words):
+        return True
+    # Допуск на ошибки распознавания речи (75-80% совпадения букв) для длинных слов.
+    if len(alias_word) >= 5:
+        for word in phrase_words:
+            if len(word) >= 5 and difflib.SequenceMatcher(None, alias_word, word).ratio() >= 0.80:
+                return True
+    return False
 
 
 def score(entity: Entity, phrase: str) -> int:
@@ -251,7 +243,7 @@ PLACE_STOP = frozenset(
     {
         "паузу", "пауза", "громкость", "громкости", "звук", "яркость", "процент", "процентов",
         "минуту", "минут", "следующий", "следующую", "предыдущий", "предыдущую", "тв", "свет",
-        "полную", "половину",
+        "полную", "половину", "базу", "база", "зарядку", "зарядка", "станцию",
     }
 )
 # Слова, которые ничего не говорят о приборе: их не требуем объяснить.
@@ -284,7 +276,7 @@ def place_words(phrase: str) -> list[str]:
 SWITCH_VERBS = tuple(ON_WORDS) + tuple(OFF_WORDS) + tuple(STATUS_WORDS)
 
 ACTION_FORMS = frozenset(
-    {str(word).lower() for word in ON_WORDS + OFF_WORDS + STATUS_WORDS + tuple(MEDIA_WORDS)}
+    {str(word).lower() for word in ON_WORDS + OFF_WORDS + STATUS_WORDS + SCRIPT_VERBS + tuple(MEDIA_WORDS)}
 )
 STATUS_PHRASES = ("что с", "как дела", "как делишки", "что происходит", "что там с")
 
@@ -467,7 +459,7 @@ CONTROLLABLE = frozenset(
     {
         "light", "switch", "cover", "fan", "climate", "humidifier", "media_player",
         "script", "scene", "vacuum", "lock", "valve", "water_heater", "input_boolean",
-        "remote", "siren", "camera",
+        "remote", "siren", "camera", "button",
     }
 )
 
@@ -1065,13 +1057,13 @@ def named_script(
             _, parts = split(title)
             if not parts:
                 continue
-            stop = parts[0] in ("выключи", "выключить", "отключить", "погаси", "остановить")
-            if stop or parts[0] in ("включи", "включить", "запусти"):
+            stop = parts[0] in ("выключи", "выключить", "отключить", "погаси", "остановить", "останови")
+            if stop or parts[0] in ("включи", "включить", "запусти", "запустить", "начни", "начать", "выполни", "выполнить", "вруби", "поставь"):
                 parts.pop(0)
             if off != stop:
                 continue
             names = [w for w in parts if not w.isdigit()]
-            if not all(any(w == n or (len(n) >= 5 and n[-1] in "ая" and w in (n[:-1]+"у", n[:-1]+"ю")) for n in names) for w in words):
+            if not all(any(w == n or (len(n) >= 5 and room_word_hit(n, w)) for n in names) for w in words):
                 continue
             if digits != [w for w in parts if w.isdigit()]:
                 mismatch |= bool(digits and any(w.isdigit() for w in parts))
@@ -1156,13 +1148,36 @@ def mentions_light(text: str) -> bool:
     return any(word.rstrip("аеуоыи") == "свет" for word in text.split())
 
 
-def _match_unguarded(
-    phrase: str, entities: Sequence[Entity], aliases: dict[str, str] | None = None
+def match(
+    phrase: str,
+    entities: Sequence[Entity],
+    aliases: dict[str, str] | None = None,
+    _allow_split: bool = True,
 ) -> list[Action] | None:
     """Вернуть действия, если фраза разбирается шаблоном. Иначе None -> модель."""
     text = normalize(phrase)
     if not text:
         return None
+    # Составная команда из двух явных действий: «выключи свет в зале и включи телевизор».
+    if _allow_split:
+        parts = [
+            part.strip()
+            for part in re.split(r"\b(?:а еще|а ещё|а потом|потом|также|и)\b|,", text)
+            if part.strip()
+        ]
+        if len(parts) >= 2 and all(
+            has_action_verb(part) or any(v in part for v in SCRIPT_VERBS) for part in parts
+        ):
+            combined: list[Action] = []
+            ok = True
+            for part in parts:
+                sub = match(part, entities, aliases, _allow_split=False)
+                if not sub or any(a.name in ("clarify", "script_mismatch") for a in sub):
+                    ok = False
+                    break
+                combined.extend(sub)
+            if ok and len(combined) >= 2:
+                return combined
     original = text
     direct = named_script(text, [e for e in entities if e.domain == "script"], entities, aliases or {})
     if direct:
@@ -1361,7 +1376,18 @@ def _match_unguarded(
             arguments["delay_min"] = delay
         return [Action("set_device_state", arguments)]
 
-    # «выключи свет в зале» -> сначала ищем свет, потом что угодно
+    # «выключи свет в зале» -> сначала ищем свет (или пылесос), потом что угодно
+    wants_vac = any(word in text for word in ("пылесос", "уборк"))
+    if wants_vac:
+        vac_target, vac_tied = tie_candidates(text, entities, "vacuum")
+        if vac_target is not None:
+            vac_service = "return_to_base" if service == "turn_off" else "start"
+            arguments = {"entity_id": vac_target.entity_id, "service": vac_service}
+            if delay:
+                arguments["delay_min"] = delay
+            return [Action("set_device_state", arguments)]
+        if len(vac_tied) > 1:
+            return [Action("clarify", {"candidates": [item.entity_id for item in vac_tied[:3]], "service": service})]
     domain = "light" if mentions_light(text) else None
     target, tied = tie_candidates(text, entities, domain or "light")
     if target is None:
@@ -1400,81 +1426,4 @@ def _match_unguarded(
             second = pick(chunk, entities, "light" if mentions_light(chunk) else None)
             if second is not None and second.entity_id != target.entity_id:
                 actions.append(Action("set_device_state", {"entity_id": second.entity_id, "service": second_service}))
-    return actions
-
-
-NEGATION_WORDS = frozenset({"не", "ни", "нет", "без", "кроме", "нельзя", "неа"})
-DOUBT_WORDS = frozenset({
-    "почему", "зачем", "когда", "если", "потом", "затем", "позже", "после", "перед", "пока", "пусть",
-    "завтра", "послезавтра", "вчера", "вечером", "утром", "ночью", "днем", "днём", "утра", "вечера",
-    "ночи", "дня", "понедельник", "вторник", "среду", "четверг", "пятницу", "субботу", "воскресенье",
-    "погоди", "подожди", "стой", "стоп", "будильник", "таймер", "напомни", "оставь", "оставить", "кроме",
-})
-_DURATION = re.compile(r"\bна (?:\S+ ){0,2}?(?:секунд\w*|минут\w*|час\w*|ночь|день|вечер|утро)\b")
-_CLOCK_TIME = re.compile(r"\bв (?:\d{1,2}|\S+ (?:часов|часа|час))\b|\b\d{1,2}[:.]\d{2}\b")
-_AFTER = re.compile(r"\b(?:через|спустя)\b")
-
-
-def _delay_ok(text: str) -> bool:
-    """«через N минут» — единственный отложенный оборот, который первый этап умеет исполнять."""
-    words = text.split()
-    if words.count("через") + words.count("спустя") > 1:
-        return False
-    for index, word in enumerate(words):
-        if word not in ("через", "спустя"):
-            continue
-        value, end = parse_number(words, index + 1)
-        unit = words[end] if end < len(words) else ""
-        if value is None and unit == "минуту":
-            return True
-        return value is not None and 0 < value <= 24 * 60 and unit in ("минуту", "минуты", "минут")
-    return True
-
-
-def _doubtful(text: str) -> bool:
-    words = text.split()
-    wordset = set(words)
-    if wordset & NEGATION_WORDS and "чтобы" not in wordset:
-        return True  # «не включай», «кроме кухни»; «нужно чтобы…» разбирают шаблоны ниже
-    if wordset & DOUBT_WORDS:
-        return True
-    if _DURATION.search(text) or _CLOCK_TIME.search(text):
-        return True
-    if _AFTER.search(text) and not _delay_ok(text):
-        return True
-    return False
-
-
-def _chunks(text: str) -> list[str]:
-    """Части фразы по «и»/запятой, где есть хоть одно значимое слово."""
-    parts = [part.strip() for part in re.split(r"\bи\b|,", text)]
-    return [part for part in parts if set(part.split()) - FILLER - set(PLACE_PREPOSITIONS)]
-
-
-
-def match(
-    phrase: str, entities: Sequence[Entity], aliases: dict[str, str] | None = None
-) -> list[Action] | None:
-    text = normalize(phrase)
-    if not text:
-        return None
-    if _doubtful(text):
-        if set(text.split()) & (NEGATION_WORDS | DOUBT_WORDS) or _CLOCK_TIME.search(text):
-            return None
-        script = named_script(text, [e for e in entities if e.domain == "script"], entities, aliases or {})
-        return script if script and script[0].name == "run_script" else None
-    if any(word in text for word in ALL_LIGHT) and set(place_words(text)) - {
-        "доме", "дом", "квартире", "квартиру", "всем", "всей", "везде"
-    }:
-        return None
-    actions = _match_unguarded(phrase, entities, aliases)
-    if not actions:
-        return actions
-    whole_house = {"доме", "дом", "квартире", "квартиру", "всем", "всей", "везде"}
-    if any(a.arguments.get("entity_id") == "all" for a in actions):
-        if set(place_words(text)) - whole_house:
-            return None
-    targets = sum(max(1, len(a.arguments.get("entity_ids") or [])) for a in actions)
-    if len(_chunks(text)) > targets:
-        return None
     return actions

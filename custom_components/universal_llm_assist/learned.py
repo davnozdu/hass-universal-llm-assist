@@ -36,6 +36,7 @@ DOMAIN_WORDS = {
     "switch": ("розетк", "чайник", "котел", "обогрев", "вентилятор"),
     "cover": ("штор", "жалюзи", "занавес"),
     "climate": ("кондиционер", "климат", "теплый пол"),
+    "vacuum": ("пылесос", "уборк"),
     "script": ("сценарий", "скрипт"),
     "scene": ("сцена", "сцену"),
     "sensor": ("влажн", "температур", "градус", "датчик", "co2", "углекисл", "сыро", "сухо", "сухой"),
@@ -54,8 +55,6 @@ def looks_plausible(phrase: str, actions: Iterable[Sequence[Any]], known: Iterab
     Поэтому сверяем домен из фразы с доменом прибора в вызове, а для датчиков — ещё и тип.
     """
     text = phrase_key(phrase)
-    if re.search(r"\b(?:не|ни|нет|кроме|нельзя)\b", text):
-        return False
     wanted = {
         domain
         for domain, words in DOMAIN_WORDS.items()
@@ -72,6 +71,9 @@ def looks_plausible(phrase: str, actions: Iterable[Sequence[Any]], known: Iterab
         if domain == "script" and entity_id in ids:
             # A script can control a player or lights and is named accordingly.
             return True
+        if domain == "button" and "vacuum" in wanted and entity_id in ids:
+            # A dedicated cleaning button (e.g. «Начать уборку») is valid for vacuum/cleaning phrases.
+            return True
         if domain in wanted:
             if domain != "sensor":
                 return True
@@ -85,7 +87,7 @@ def looks_plausible(phrase: str, actions: Iterable[Sequence[Any]], known: Iterab
             haystack = str(entity_id).lower()
             if any(kind in haystack for kind in kinds):
                 return True
-            return False
+            continue
         return False
     return True
 
@@ -127,8 +129,8 @@ def duplicate_keys(rules: Iterable[Mapping[str, Any]]) -> list[str]:
 
 # Глаголы, которые меняют смысл на противоположный: «включи» и «выключи» —
 # не одна и та же команда, как бы похоже они ни выглядели по буквам.
-ON_VERBS = frozenset({"включи", "включить", "включай", "вруби", "запусти", "запустить", "подними", "открой"})
-OFF_VERBS = frozenset({"выключи", "выключить", "выключай", "погаси", "потуши", "отключи", "закрой", "опусти"})
+ON_VERBS = frozenset({"включи", "включить", "включай", "вруби", "запусти", "запустить", "запускай", "начни", "начать", "подними", "открой"})
+OFF_VERBS = frozenset({"выключи", "выключить", "выключай", "погаси", "потуши", "отключи", "закрой", "опусти", "останови", "остановить"})
 
 # Порог: слова должны совпасть не меньше чем на две трети, а буквы — почти целиком.
 # «Ключи ленту в зале» и «включи ленту в зале» — одна команда, а «включи свет
@@ -150,25 +152,50 @@ def _polarity(words: Iterable[str]) -> str | None:
     return None
 
 
+# Слова-паразиты, которые не меняют смысл команды: «запусти, пожалуйста, уборку» = «запусти уборку».
+LEARNED_FILLERS = frozenset(
+    {"пожалуйста", "плиз", "ну", "давай", "сейчас", "слушай", "будь", "добр", "короче", "эй", "а", "же"}
+)
+
+
+def _content_words(key: str) -> list[str]:
+    words = [w for w in key.split() if w not in LEARNED_FILLERS]
+    return words or key.split()
+
+
 def similarity(left: str, right: str) -> float:
     """Насколько две фразы — одна и та же команда.
 
-    Считаем по словам (совпадающая часть) и по буквам (устойчивость к окончаниям
-    и ошибкам распознавания), но противоположные глаголы разводят фразы намеренно.
+    Считаем по словам (совпадающая часть, порог 70%) и по буквам (80% — устойчивость
+    к окончаниям и ошибкам распознавания речи), игнорируя вежливые слова-паразиты.
+    Противоположные глаголы и отрицания разводят фразы намеренно.
     """
     first, second = phrase_key(left), phrase_key(right)
     if not first or not second:
         return 0.0
     if first == second:
         return 1.0
-    words_first, words_second = set(first.split()), set(second.split())
-    if ("не" in words_first) != ("не" in words_second) or re.findall(r"\d+", first) != re.findall(r"\d+", second):
+    clean_first = " ".join(_content_words(first))
+    clean_second = " ".join(_content_words(second))
+    if clean_first == clean_second:
+        return 1.0
+    words_first, words_second = set(clean_first.split()), set(clean_second.split())
+    if ("не" in set(first.split())) != ("не" in set(second.split())) or re.findall(r"\d+", first) != re.findall(r"\d+", second):
         return 0.0
     polarity_first, polarity_second = _polarity(words_first), _polarity(words_second)
     if polarity_first and polarity_second and polarity_first != polarity_second:
         return 0.0
-    shared = len(words_first & words_second) / len(words_first | words_second)
-    letters = difflib.SequenceMatcher(None, first, second).ratio()
+    # Мягкое совпадение слов с учётом ошибок ASR (70-80% букв в слове).
+    matched = 0
+    for wf in words_first:
+        if wf in words_second or any(
+            len(wf) >= 4 and len(ws) >= 4 and difflib.SequenceMatcher(None, wf, ws).ratio() >= 0.78
+            for ws in words_second
+        ):
+            matched += 1
+    union_size = len(words_first) + len(words_second) - matched
+    shared = matched / union_size if union_size else 0.0
+    letters = difflib.SequenceMatcher(None, clean_first, clean_second).ratio()
     if shared >= SIMILARITY_JACCARD and letters >= SIMILARITY_LETTERS:
         return max(shared, letters)
     if shared >= SIMILARITY_JACCARD_LOOSE and letters >= SIMILARITY_LETTERS_LOOSE:
@@ -362,8 +389,46 @@ class LearnedRules:
         if rule is None:
             return False
         rule["status"] = "active"
+        rule["explicit"] = max(int(rule.get("explicit") or 0), THRESHOLD)
         self.dirty = True
         return True
+
+    def upsert(
+        self,
+        phrase: str,
+        actions: Sequence[Sequence[Any]],
+        *,
+        old_phrase: str | None = None,
+        active: bool = True,
+    ) -> dict[str, Any]:
+        """Вручную создать или отредактировать правило — сразу работает на первом шаге."""
+        cleaned = " ".join(str(phrase or "").split())
+        key = phrase_key(cleaned)
+        if not key:
+            raise ValueError("Пустая фраза")
+        if not actions:
+            raise ValueError("Не указано действие")
+        old_key = phrase_key(old_phrase) if old_phrase else None
+        existing = self._rules.get(old_key) if old_key else self._rules.get(key)
+        if old_key and old_key != key:
+            self._rules.pop(old_key, None)
+        now = time.time()
+        normalized_actions = [[str(item[0]), dict(item[1])] for item in actions]
+        rule = {
+            "phrase": cleaned,
+            "actions": normalized_actions,
+            "signature": actions_key(normalized_actions),
+            "count": max(int((existing or {}).get("count") or 0), THRESHOLD),
+            "explicit": max(int((existing or {}).get("explicit") or 0), THRESHOLD),
+            "status": "active" if active else "pending",
+            "manual": True,
+            "first_seen": (existing or {}).get("first_seen", now),
+            "last_seen": now,
+        }
+        self._rules[key] = rule
+        self._trim()
+        self.dirty = True
+        return rule
 
     def search(self, query: str, status: str | None = None) -> list[dict[str, Any]]:
         """Найти правила по куску фразы, имени прибора или вызова.

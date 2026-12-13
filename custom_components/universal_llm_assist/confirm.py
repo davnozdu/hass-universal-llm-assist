@@ -115,7 +115,7 @@ def rollback_calls(
         domain = entity_id.split(".", 1)[0]
         state = str(item.get("state") or "")
         base: dict[str, Any] = {"entity_id": entity_id}
-        if domain in ("light", "switch", "fan", "input_boolean"):
+        if domain in ("light", "switch", "fan", "humidifier", "input_boolean"):
             if state == "on":
                 brightness = item.get("brightness")
                 if isinstance(brightness, int) and domain == "light":
@@ -123,6 +123,18 @@ def rollback_calls(
                 calls.append((domain, "turn_on", base))
             elif state == "off":
                 calls.append((domain, "turn_off", base))
+        elif domain == "vacuum":
+            if state == "cleaning":
+                calls.append((domain, "start", base))
+            elif state in ("docked", "idle", "returning"):
+                calls.append((domain, "return_to_base", base))
+            elif state == "paused":
+                calls.append((domain, "pause", base))
+        elif domain == "cover":
+            if state in ("open", "opening"):
+                calls.append((domain, "open_cover", base))
+            elif state in ("closed", "closing"):
+                calls.append((domain, "close_cover", base))
         elif domain == "media_player":
             volume = item.get("volume")
             if isinstance(volume, (int, float)):

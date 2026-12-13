@@ -73,9 +73,15 @@ def _vector(text: str, idf: dict[str, float]) -> dict[str, float]:
     return {gram: value / norm for gram, value in values.items()}
 
 
-def house_hash(entities: Sequence[Entity]) -> str:
-    """Отпечаток дома: меняются устройства — модель переучивается."""
-    payload = "|".join(sorted(f"{item.entity_id}:{item.name}:{item.area or ''}" for item in entities))
+def house_hash(entities: Sequence[Entity], area_aliases: dict[str, str] | None = None) -> str:
+    """Отпечаток дома: меняются устройства, алиасы или зоны — модель переучивается."""
+    parts = sorted(
+        f"{item.entity_id}:{item.name}:{item.area or ''}:{','.join(item.voice_aliases)}"
+        for item in entities
+    )
+    if area_aliases:
+        parts.append("areas=" + ",".join(f"{k}={v}" for k, v in sorted(area_aliases.items())))
+    payload = "v4|" + "|".join(parts)
     return hashlib.sha1(payload.encode("utf-8")).hexdigest()[:16]
 
 
