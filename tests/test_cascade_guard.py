@@ -245,3 +245,11 @@ def test_registered_room_wins_over_old_device_name():
     moved = agent.Entity("light.old", "Свет в гостиной", "Кухня", "light")
     actions = agent.fast_match("выключи свет в зале", [lamp, moved], {"зал": "Гостиная"})
     assert actions == [state("light.right", "turn_off")]
+
+
+@pytest.mark.parametrize("reply", ["Да", "Да. Да...", "Нет"])
+async def test_confirmation_without_pending_never_calls_model(handler, reply):
+    result = await handler.async_handle(request(reply))
+    assert not result.continue_conversation
+    assert "нечего подтверждать" in result.response.speech["plain"]["speech"]
+    handler._async_model_actions.assert_not_called()

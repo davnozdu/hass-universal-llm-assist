@@ -147,11 +147,15 @@ class AsrServer:
         async with self._lock:
             # One restart if the process died (for example after running out of memory).
             for attempt in (1, 2):
-                if self._proc is None or self._proc.returncode is not None:
-                    await self._kill()
-                    await self._start()
                 try:
+                    if self._proc is None or self._proc.returncode is not None:
+                        await self._kill()
+                        await self._start()
                     return await self._request(pcm, languages, beam)
+                except asyncio.CancelledError:
+                    # Discard the pending reply before another request reuses stdin/stdout.
+                    await self._kill()
+                    raise
                 except (BrokenPipeError, ConnectionResetError, EngineError) as err:
                     await self._kill()
                     if attempt == 2:
@@ -163,9 +167,9 @@ class AsrServer:
         proc = self._proc
         assert proc is not None and proc.stdin is not None and proc.stdout is not None
         proc.stdin.write(f"ASR {languages} {beam} {len(pcm)}\n".encode() + pcm)
-        await proc.stdin.drain()
         try:
             async with asyncio.timeout(ASR_TIMEOUT):
+                await proc.stdin.drain()
                 raw = await proc.stdout.readline()
         except TimeoutError as err:
             raise EngineError("timed out") from err
@@ -202,9 +206,15 @@ async def synthesize(
         try:
             async with asyncio.timeout(TTS_TIMEOUT):
                 _, err = await proc.communicate(text.encode("utf-8"))
-        except TimeoutError as exc:
-            proc.kill()
+        except (TimeoutError, asyncio.CancelledError) as exc:
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
             await proc.wait()
+            if isinstance(exc, asyncio.CancelledError):
+                raise
             raise EngineError("Speech synthesis timed out") from exc
         if proc.returncode != 0:
             tail = err.decode("utf-8", "replace").strip().splitlines()[-1:] or ["no output"]

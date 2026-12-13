@@ -88,3 +88,49 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CancellationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cancelled_asr_discards_pending_reply_and_unlocks(self):
+        from unittest.mock import AsyncMock, Mock
+
+        server = engine.AsrServer(Path("test"), Path("test"), Path("test"), 4)
+        server._proc = Mock(returncode=None, wait=AsyncMock())
+        process = server._proc
+        started = asyncio.Event()
+
+        async def pending(*args):
+            started.set()
+            await asyncio.Event().wait()
+
+        server._request = pending
+        task = asyncio.create_task(server.recognize(b"\0\0", "ru", 4))
+        await started.wait()
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        process.kill.assert_called_once()
+        process.wait.assert_awaited_once()
+        self.assertIsNone(server._proc)
+        self.assertFalse(server._lock.locked())
+
+    async def test_cancelled_tts_reaps_process_and_removes_output(self):
+        from unittest.mock import AsyncMock, Mock, patch
+
+        started = asyncio.Event()
+
+        async def pending(*args):
+            started.set()
+            await asyncio.Event().wait()
+
+        process = Mock(returncode=None, communicate=pending, wait=AsyncMock())
+        with patch.object(engine.asyncio, "create_subprocess_exec", AsyncMock(return_value=process)) as create:
+            task = asyncio.create_task(engine.synthesize(Path("test"), Path("test"), "Да", "xenia", 1, 4))
+            await started.wait()
+            output = next(str(arg)[6:] for arg in create.call_args.args if str(arg).startswith("--out="))
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        process.kill.assert_called_once()
+        process.wait.assert_awaited_once()
+        self.assertFalse(Path(output).exists())

@@ -391,6 +391,8 @@ class LocalIntentHandler:
             return None
         remembered = self._take_confirm(user_input.conversation_id)
         if remembered is None:
+            if is_affirmation(user_input.text) or is_negation(user_input.text):
+                return self._result(user_input, "Сейчас нечего подтверждать.", keep=False)
             return None
         phrase, actions, snapshot = remembered
         if is_negation(user_input.text) or is_negation_start(user_input.text):
@@ -401,7 +403,7 @@ class LocalIntentHandler:
                     await self._on_learned()
             await self._async_rollback(snapshot)
             # Повторный разбор может снова выполнить только что отменённое действие.
-            return self._result(user_input, "Понял. Повторите команду другими словами.")
+            return self._result(user_input, "Понял. Повторите команду другими словами.", keep=False)
         if is_affirmation(user_input.text):
             if self._learned is not None:
                 status = self._learned.confirm(phrase, actions, [e.entity_id for e in entities])
@@ -513,7 +515,7 @@ class LocalIntentHandler:
         # Иначе «какая температура в спальне» попадала в кэш как команда, а на
         # следующий раз отвечала выученным (и неверным) прибором.
         if all(item.name in READ_ONLY_ACTIONS for item in actions):
-            return self._result(user_input, text)
+            return self._result(user_input, text, keep=False)
         if ask:
             self._remember_confirm(user_input.conversation_id or "", phrase, pairs, snapshot)
         elif learn and not self._settings.confirm and self._learned is not None:
