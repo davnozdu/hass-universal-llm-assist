@@ -46,6 +46,11 @@ DOMAIN_ORDER = {
     "siren": 6, "button": 6, "sensor": 7, "binary_sensor": 7, "weather": 7, "scene": 8, "script": 9,
 }
 
+# Эти приборы попадают в промпт при любой фразе (их немного, а просят их свободными
+# словами). Стоя сразу после заголовка, они вместе с ним образуют одинаковое начало
+# промпта, и llama-server берёт его из кэша: на N5095 это половина времени ответа.
+STABLE_DOMAINS = ("vacuum", "weather", "scene", "script")
+
 # Ключи аргументов, в которых модель пишет номер прибора.
 HANDLE_KEYS = ("entity_id", "script_id", "scene_id")
 
@@ -69,6 +74,9 @@ def _line(handle: str, entity: Any) -> str:
 def build(
     entities: Sequence[Any],
     area_aliases: Mapping[str, str] | None = None,
+    *,
+    all_areas: Sequence[str] | None = None,
+    stable_first: bool = False,
 ) -> tuple[str, dict[str, str]]:
     """(system-промпт, {номер: entity_id}).
 
@@ -78,7 +86,13 @@ def build(
     """
     ordered = sorted(
         entities,
-        key=lambda e: (DOMAIN_ORDER.get(e.domain, 9), (e.area or "").lower(), str(e.name).lower(), e.entity_id),
+        key=lambda e: (
+            0 if stable_first and e.domain in STABLE_DOMAINS else 1,
+            DOMAIN_ORDER.get(e.domain, 9),
+            (e.area or "").lower(),
+            str(e.name).lower(),
+            e.entity_id,
+        ),
     )
     handles: dict[str, str] = {}
     lines: list[str] = []
@@ -86,7 +100,8 @@ def build(
         handle = str(index)
         handles[handle] = entity.entity_id
         lines.append(_line(handle, entity))
-    areas = sorted({e.area for e in ordered if e.area}, key=str.lower)
+    # Зоны всего дома, а не только выбранных приборов: тогда заголовок одинаков у всех фраз.
+    areas = sorted(set(all_areas) if all_areas is not None else {e.area for e in ordered if e.area}, key=str.lower)
     by_area: dict[str, list[str]] = {}
     for alias, area in (area_aliases or {}).items():
         by_area.setdefault(area.strip().lower(), []).append(alias)

@@ -121,7 +121,7 @@ class IntentSettings:
     fast: bool = True
     filtered: bool = True
     model_enabled: bool = True
-    budget: float = 3.0
+    budget: float = 5.0
     confirm: bool = False
     confirm_window: float = 6.0
     area_aliases: dict[str, str] = field(default_factory=dict)
@@ -710,6 +710,20 @@ class LocalIntentHandler:
             add(item)
         return picked
 
+    @classmethod
+    def model_system(
+        cls, phrase: str, entities: list[Entity], area_aliases: dict[str, str] | None = None
+    ) -> tuple[str, dict[str, str]]:
+        """Промпт модели для фразы. Начало (инструменты, все зоны дома, сценарии, сцены,
+        пылесос, погода) одинаково у любой фразы — llama-server берёт его из кэша."""
+        chosen = cls._select_prompt_entities(phrase, entities, area_aliases)
+        return model_prompt.build(
+            chosen,
+            area_aliases,
+            all_areas=sorted({e.area for e in entities if e.area}),
+            stable_first=True,
+        )
+
     async def _async_model_actions(self, phrase: str, entities: list[Entity]) -> list[Action] | None:
         """Спросить локальную модель. None — она не ответила или это не команда дому."""
         if not self._settings.model_enabled:
@@ -721,10 +735,7 @@ class LocalIntentHandler:
             # Вопрос не про дом: локальная модель на таком придумывает вызов прибора.
             LOGGER.debug("не команда дому, модель не спрашиваем: %s", phrase)
             return None
-        prompt_entities = self._select_prompt_entities(
-            phrase, entities, self._settings.area_aliases
-        )
-        system, handles = model_prompt.build(prompt_entities, self._settings.area_aliases)
+        system, handles = self.model_system(phrase, entities, self._settings.area_aliases)
         deadline = Deadline(self._settings.budget)
         try:
             async with asyncio.timeout(deadline.remaining()):

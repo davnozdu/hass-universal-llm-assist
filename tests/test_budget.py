@@ -51,9 +51,9 @@ class ClampTest(unittest.TestCase):
 
 
 class DefaultTest(unittest.TestCase):
-    def test_default_is_three_seconds(self):
+    def test_default_is_five_seconds(self):
         """Тёплый разбор на NAS — 1.3–2.0 с, поэтому бюджет по умолчанию 3 с."""
-        self.assertEqual(budget.DEFAULT_BUDGET, 3.0)
+        self.assertEqual(budget.DEFAULT_BUDGET, 5.0)
         self.assertLess(budget.DEFAULT_BUDGET, budget.MAX_BUDGET)
 
 

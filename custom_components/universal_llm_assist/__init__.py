@@ -458,7 +458,6 @@ async def _async_prime_model(
     means the first real phrase is answered as fast as the rest.
     """
     from .intent_agent import IntentSettings, LocalModelClient, entities_of  # local import: no cycles
-    from . import model_prompt
 
     client = LocalModelClient(
         hass,
@@ -471,9 +470,19 @@ async def _async_prime_model(
     try:
         rules = await async_get_learned(hass)
         entities = entities_of(hass, bool(settings.get(CONF_LOCAL_FILTER, True)), rules.entity_ids())
-        # Живые фразы получают до 30 устройств; заголовок с инструментами у всех общий,
-        # он и попадает в кэш сервера.
-        prompt, _ = model_prompt.build(entities[:30])
+        # Тот же промпт, что у живой фразы: инструменты, зоны и постоянные приборы
+        # (сценарии, сцены, пылесос, погода) попадают в кэш сервера, и первая фраза
+        # после старта отвечает так же быстро, как остальные.
+        from .const import CONF_AREA_ALIASES
+        from .conversation import area_alias_map
+        from .fast_path import parse_area_aliases
+        from .intent_agent import LocalIntentHandler
+
+        aliases = {
+            **area_alias_map(hass),
+            **parse_area_aliases(str(settings.get(CONF_AREA_ALIASES, "") or "")),
+        }
+        prompt, _ = LocalIntentHandler.model_system("включи свет", entities, aliases)
         LOGGER.warning(
             "Прогрев модели: %d устройств, промпт %d символов",
             len(entities),
