@@ -72,12 +72,13 @@ MODEL_TTS = ModelFile(
     "1efe0e1c89a1e462bb19128898927e740fbf7143e6bc878824dc200ac18e2e07",
 )
 MODEL_INTENT = ModelFile(
-    "functiongemma-ha-ru-q8_0.gguf",
-    # Запасной путь: gzip рядом с моделями речи, если HuggingFace не ответил.
-    "19ff04e7c49dede793def46f8a026a4e74b139a02ebbfbbc19c51266e96e036f",
-    "1356a5592c8944a2f244ad6d881ffa49435ae7dc020d08eac27d76b1baa1ddab",
-    # Основной путь: прямой файл на HuggingFace (без архива, sha256 самого файла).
-    "https://huggingface.co/davnozdubv/functiongemma-ha-ru/resolve/main/functiongemma-ha-ru-q8_0.gguf",
+    # v5: приборы в промпте под номерами (model_prompt.py). Старый файл с этим
+    # форматом не работает, поэтому имя другое — старая модель остаётся на диске.
+    "functiongemma-ha-ru-v5-q8_0.gguf",
+    # Архива в релизе пока нет: если HuggingFace не ответил, файл кладут руками.
+    "",
+    "9a72a808aac9f06467e2c87aff7e2ff71cc16e2ab1c21c60d23d93541b97b5b6",
+    "https://huggingface.co/davnozdubv/functiongemma-ha-ru/resolve/main/functiongemma-ha-ru-v5-q8_0.gguf",
 )
 MODELS = (MODEL_ASR, MODEL_VAD, MODEL_TTS)
 INTENT_MODELS = (MODEL_INTENT,)
