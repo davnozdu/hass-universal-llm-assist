@@ -73,6 +73,7 @@ DOMAINS = (
     "light", "switch", "climate", "cover", "media_player",
     "vacuum", "fan", "humidifier", "input_boolean", "button",
     "sensor", "script", "scene",
+    "lock", "valve", "water_heater", "siren", "binary_sensor", "weather",
 )
 
 # Служебные датчики: заряд батарейки, уровень Wi-Fi, прошивка, аптайм, бэкапы.
@@ -101,8 +102,24 @@ def is_service_sensor(entity_id: str) -> bool:
 CONTROLLABLE = (
     "light", "switch", "climate", "cover", "media_player",
     "vacuum", "fan", "humidifier", "input_boolean", "button",
+    "lock", "valve", "water_heater", "siren",
 )
-SENSOR_KINDS = {"temperature": "temp", "humidity": "humidity", "carbon_dioxide": "co2"}
+SENSOR_KINDS = {
+    "temperature": "temp", "humidity": "humidity", "carbon_dioxide": "co2",
+    "illuminance": "lux", "pm25": "pm25",
+}
+# О дверях, протечке, дыме и движении спрашивают голосом: «открыта ли дверь».
+BINARY_KINDS = (
+    "door", "window", "opening", "garage_door", "moisture", "motion", "occupancy", "presence",
+    "smoke", "gas", "carbon_monoxide",
+)
+# Табло транспорта: «когда приедет автобус». Название маршрута — не ответ, только время.
+TRANSPORT_WORDS = ("departure", "odjezd", "next_bus", "next_tram", "next_train", "otpravlen", "avtobus", "tramva")
+
+
+def is_transport_sensor(entity_id: str) -> bool:
+    lowered = entity_id.lower()
+    return any(word in lowered for word in TRANSPORT_WORDS) and "route" not in lowered
 TEMP_UNITS = {"°C": "градуса", "°F": "градуса"}
 
 # Служебные поля прибора (кнопки сброса, блокировки, настройки уведомлений) голосом
@@ -136,7 +153,9 @@ def usable_for_voice(
         return False
     if entity_id.startswith(DUPLICATE_ENTITY_PREFIXES):
         return False
-    if domain == "sensor" and device_class not in SENSOR_KINDS:
+    if domain == "sensor" and device_class not in SENSOR_KINDS and not is_transport_sensor(entity_id):
+        return False
+    if domain == "binary_sensor" and device_class not in BINARY_KINDS:
         return False
     if domain == "button":
         lowered = entity_id.lower()
@@ -213,10 +232,17 @@ COLORS: dict[str, tuple[int, int, int]] = {
     "orange": (255, 120, 0),
     "purple": (150, 0, 255),
     "cyan": (0, 255, 255),
+    "pink": (255, 105, 180),
 }
 WHITE: dict[str, int] = {"warm": 2200, "neutral": 4000, "cold": 6500}
 SERVICES = {"turn_on": "turn_on", "turn_off": "turn_off", "toggle": "toggle"}
-COVER_SERVICES = {"open": "open_cover", "close": "close_cover"}
+COVER_SERVICES = {"open": "open_cover", "close": "close_cover", "stop": "stop_cover"}
+LOCK_SERVICES = {"lock": "lock", "unlock": "unlock", "open": "open"}
+VALVE_SERVICES = {
+    "open": "open_valve", "close": "close_valve", "stop": "stop_valve",
+    "turn_on": "open_valve", "turn_off": "close_valve",
+}
+HVAC_MODES = ("cool", "heat", "auto", "dry", "fan_only", "heat_cool", "off")
 VACUUM_SERVICES = {
     "turn_on": "start",
     "start": "start",
@@ -227,6 +253,11 @@ VACUUM_SERVICES = {
 }
 BUTTON_SERVICES = {"turn_on": "press", "press": "press"}
 MEDIA_SERVICES = {
+    "play": "media_play",
+    "pause": "media_pause",
+    "stop": "media_stop",
+    "mute": "volume_mute",
+    "unmute": "volume_mute",
     "play_pause": "media_play_pause",
     "next": "media_next_track",
     "prev": "media_previous_track",
@@ -484,6 +515,31 @@ def color_kwargs(color: str) -> dict[str, Any]:
 NO_DATA = ("unavailable", "unknown", "none", "")
 
 
+WEATHER_RU = {
+    "clear-night": "ясно", "sunny": "солнечно", "cloudy": "облачно", "partlycloudy": "переменная облачность",
+    "rainy": "дождь", "pouring": "ливень", "snowy": "снег", "snowy-rainy": "снег с дождём", "fog": "туман",
+    "hail": "град", "lightning": "гроза", "lightning-rainy": "гроза с дождём", "windy": "ветрено",
+    "windy-variant": "ветрено, облачно", "exceptional": "необычная погода",
+}
+
+
+def timestamp_speech(value: str) -> str:
+    """«через 7 мин (12:31)» для времени отправления и подобных меток."""
+    from datetime import datetime, timezone
+
+    try:
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return value
+    if moment.tzinfo is None:
+        return moment.strftime("%H:%M")
+    minutes = round((moment - datetime.now(timezone.utc)).total_seconds() / 60)
+    local = moment.astimezone().strftime("%H:%M")
+    if 0 <= minutes <= 120:
+        return f"через {minutes} мин ({local})"
+    return local
+
+
 def state_speech(state: Any) -> str:
     """Russian sentence for a single entity state."""
     name = state.name
@@ -494,9 +550,31 @@ def state_speech(state: Any) -> str:
         if domain == "sensor":
             return f"{name}: сейчас нет данных."
         return f"{name}: сейчас недоступно."
+    if domain == "weather":
+        attrs = state.attributes or {}
+        cond = WEATHER_RU.get(str(state.state), str(state.state))
+        temp = attrs.get("temperature")
+        unit = attrs.get("temperature_unit") or "°"
+        return f"Погода: {cond}" + (f", {str(temp).replace('.', ',')} {unit}" if temp is not None else "")
+    if domain == "sensor" and (state.attributes or {}).get("device_class") == "timestamp":
+        return f"{name}: {timestamp_speech(str(state.state))}"
     if domain == "sensor":
         value = state.state.replace(".", ",")
         return f"{name}: {value} {unit}".strip()
+    if domain == "binary_sensor":
+        kind = (state.attributes or {}).get("device_class")
+        on = state.state == "on"
+        if kind in ("door", "window", "opening", "garage_door"):
+            return f"{name}: {'открыто' if on else 'закрыто'}"
+        if kind == "moisture":
+            return f"{name}: {'протечка!' if on else 'сухо'}"
+        if kind in ("smoke", "gas", "carbon_monoxide"):
+            return f"{name}: {'тревога!' if on else 'норма'}"
+        return f"{name}: {'есть' if on else 'нет'}"
+    if domain == "lock":
+        return f"{name}: {'заперто' if state.state == 'locked' else 'открыто'}"
+    if domain == "valve":
+        return f"{name}: {'открыт' if state.state == 'open' else 'закрыт'}"
     if domain == "climate":
         current = state.attributes.get("current_temperature")
         target = state.attributes.get("temperature")

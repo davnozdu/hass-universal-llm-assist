@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from functools import lru_cache
 from typing import Any
 
-from .intents import Action, Entity
+from .intents import Action, Entity, is_transport_sensor
 from .selector import selector as statistical_selector
 
 LOGGER = logging.getLogger(__name__)
@@ -279,6 +279,9 @@ ACTION_FORMS = frozenset(
     {str(word).lower() for word in ON_WORDS + OFF_WORDS + STATUS_WORDS + SCRIPT_VERBS + tuple(MEDIA_WORDS)}
 )
 STATUS_PHRASES = ("что с", "как дела", "как делишки", "что происходит", "что там с")
+# Погода и транспорт: вопрос к прибору дома (weather.*, табло отправлений), если такой есть.
+WEATHER_WORDS = ("погод", "дожд", "зонт", "прогноз", "снег", "градусов на улице", "холодно на улице", "жарко на улице")
+TRANSPORT_HINTS = ("автобус", "трамва", "электричк", "метро", "троллейбус", "маршрутк", "поезд")
 
 
 def has_signal(text: str, entities: Sequence[Entity]) -> bool:
@@ -297,6 +300,12 @@ def has_signal(text: str, entities: Sequence[Entity]) -> bool:
     if words & ACTION_FORMS:
         return True
     if any(item in lowered for item in STATUS_PHRASES):
+        return True
+    if any(item in lowered for item in WEATHER_WORDS) and any(e.domain == "weather" for e in entities):
+        return True
+    if any(item in lowered for item in TRANSPORT_HINTS) and any(
+        e.domain == "sensor" and is_transport_sensor(e.entity_id) for e in entities
+    ):
         return True
     for hint in KIND_HINTS:
         if word_hit(hint, words):

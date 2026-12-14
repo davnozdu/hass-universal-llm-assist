@@ -40,6 +40,7 @@ from .confirm import (
     snapshot_states,
 )
 from .fast_path import (
+    TRANSPORT_HINTS,
     drop_mass,
     pick_fallback,
     drop_switch_on_question,
@@ -57,10 +58,15 @@ from .fast_path import (
     score as fast_score,
     sensor_kinds,
 )
+from . import model_prompt
 from .intents import (
     BUTTON_SERVICES,
     COVER_SERVICES,
     DOMAINS,
+    HVAC_MODES,
+    LOCK_SERVICES,
+    VALVE_SERVICES,
+    is_transport_sensor,
     VACUUM_SERVICES,
     is_service_sensor,
     usable_for_voice,
@@ -445,9 +451,13 @@ class LocalIntentHandler:
                     raise ValueError("unrequested group")
             if name == "set_device_state":
                 service = args.get("service")
-                if service in COVER_SERVICES:
-                    allowed = {"cover"}
-                elif service in ("start", "stop", "pause", "return_to_base"):
+                if service in ("open", "close"):
+                    allowed = {"cover", "valve"} | ({"lock"} if service == "open" else set())
+                elif service == "stop":
+                    allowed = {"cover", "valve", "vacuum"}
+                elif service in ("lock", "unlock"):
+                    allowed = {"lock"}
+                elif service in ("start", "pause", "return_to_base"):
                     allowed = {"vacuum"}
                 elif service == "press":
                     allowed = {"button"}
@@ -455,6 +465,7 @@ class LocalIntentHandler:
                     allowed = {
                         "light", "switch", "fan", "humidifier", "climate",
                         "media_player", "input_boolean", "vacuum",
+                        "valve", "water_heater", "siren",
                     }
                     if service == "turn_on":
                         allowed.add("button")
@@ -474,13 +485,19 @@ class LocalIntentHandler:
             elif name == "set_light_color":
                 allowed = {"light"}
                 color_kwargs(args["color"])
+            elif name == "set_mode":
+                allowed = {"climate"}
+                if args.get("mode") not in HVAC_MODES:
+                    raise ValueError("bad mode")
             elif name in ("set_brightness", "set_device_value"):
-                allowed = {"light"} if name == "set_brightness" else {"climate", "cover"}
+                allowed = {"light"} if name == "set_brightness" else {
+                    "climate", "cover", "fan", "humidifier", "water_heater", "media_player"}
                 key = "value" if args.get("value") is not None else "step"
                 value = float(args[key])
                 if not math.isfinite(value) or ("cover" in domains and key == "step"):
                     raise ValueError("invalid value")
-                if domains & {"cover", "light"} and not (-100 if key == "step" else 0) <= value <= 100:
+                percent = {"cover", "light", "fan", "humidifier", "media_player"}
+                if domains & percent and not (-100 if key == "step" else 0) <= value <= 100:
                     raise ValueError("invalid percentage")
             else:
                 raise ValueError("unknown action")
@@ -650,7 +667,7 @@ class LocalIntentHandler:
         phrase: str,
         entities: list[Entity],
         area_aliases: dict[str, str] | None = None,
-        limit: int = 45,
+        limit: int = 30,
     ) -> list[Entity]:
         """Узкий релевантный список для маленькой 270M-модели: быстрее и меньше галлюцинаций."""
         if len(entities) <= limit:
@@ -667,8 +684,12 @@ class LocalIntentHandler:
 
         # 1. Все скрипты, сцены и пылесосы — их обычно немного, но их чаще всего просят свободными словами.
         for item in entities:
-            if item.domain in ("script", "scene", "vacuum"):
+            if item.domain in ("script", "scene", "vacuum", "weather"):
                 add(item)
+        if any(hint in text for hint in TRANSPORT_HINTS):
+            for item in entities:
+                if item.domain == "sensor" and is_transport_sensor(item.entity_id):
+                    add(item)
         # 2. Сущности с прямым совпадением по словам фразы (по убыванию score).
         scored = sorted(
             ((fast_score(item, text), item) for item in entities if item.entity_id not in seen),
@@ -703,13 +724,14 @@ class LocalIntentHandler:
         prompt_entities = self._select_prompt_entities(
             phrase, entities, self._settings.area_aliases
         )
+        system, handles = model_prompt.build(prompt_entities, self._settings.area_aliases)
         deadline = Deadline(self._settings.budget)
         try:
             async with asyncio.timeout(deadline.remaining()):
                 url = await self._llama.ensure()
                 message = await self._client.async_chat(
                     url,
-                    system_prompt(prompt_entities, self._settings.area_aliases),
+                    system,
                     phrase,
                     timeout=deadline.remaining(),
                 )
@@ -736,6 +758,12 @@ class LocalIntentHandler:
             actions = parse_calls(content)
             if len(actions) != content.count("call:"):
                 return None
+            if not actions:
+                # «Не команда.» или пустой ответ: модель честно отказалась.
+                LOGGER.debug("модель: не команда дому: %s", phrase)
+                return None
+        # Модель видит приборы под номерами: переводим номера обратно в entity_id.
+        actions = [Action(a.name, model_prompt.resolve(a.arguments, handles)) for a in actions]
         # Чиним мелкие огрехи маленькой модели: точка в конце, перепутанный ключ или 1-2 символа в entity_id.
         known = {item.entity_id for item in entities}
         for action in actions:
@@ -859,6 +887,7 @@ class LocalIntentHandler:
             "set_device_value": self._value,
             "get_device_status": self._status,
             "media_control": self._media,
+            "set_mode": self._mode,
             "run_script": self._script,
             "activate_scene": self._scene,
         }
@@ -939,6 +968,14 @@ class LocalIntentHandler:
                     await self.hass.services.async_call(
                         "cover", COVER_SERVICES[service], {ATTR_ENTITY_ID: entity_id}, blocking=True
                     )
+                elif domain == "lock" and service in LOCK_SERVICES:
+                    await self.hass.services.async_call(
+                        "lock", LOCK_SERVICES[service], {ATTR_ENTITY_ID: entity_id}, blocking=True
+                    )
+                elif domain == "valve" and service in VALVE_SERVICES:
+                    await self.hass.services.async_call(
+                        "valve", VALVE_SERVICES[service], {ATTR_ENTITY_ID: entity_id}, blocking=True
+                    )
                 elif domain == "vacuum" and service in VACUUM_SERVICES:
                     await self.hass.services.async_call(
                         "vacuum", VACUUM_SERVICES[service], {ATTR_ENTITY_ID: entity_id}, blocking=True
@@ -971,6 +1008,8 @@ class LocalIntentHandler:
             "pause": "Поставил на паузу",
             "return_to_base": "Отправил на базу",
             "press": "Нажал",
+            "lock": "Запер",
+            "unlock": "Отпер",
         }.get(service, "Готово")
         return f"{verb}: {', '.join(names)}."
 
@@ -1031,6 +1070,36 @@ class LocalIntentHandler:
                         {ATTR_ENTITY_ID: entity_id, "temperature": float(current) + float(arguments["step"])},
                         blocking=True,
                     )
+            elif domain in ("fan", "humidifier", "media_player"):
+                state = self.hass.states.get(entity_id)
+                attrs = state.attributes if state is not None else {}
+                current = {
+                    "fan": attrs.get("percentage"),
+                    "humidifier": attrs.get("humidity"),
+                    "media_player": round(float(attrs["volume_level"]) * 100) if attrs.get("volume_level") is not None else None,
+                }[domain]
+                if arguments.get("value") is not None:
+                    target = float(arguments["value"])
+                elif current is not None:
+                    target = float(current) + float(arguments.get("step", 0))
+                else:
+                    continue
+                target = max(0, min(100, int(target)))
+                service, payload = {
+                    "fan": ("set_percentage", {"percentage": target}),
+                    "humidifier": ("set_humidity", {"humidity": target}),
+                    "media_player": ("volume_set", {"volume_level": target / 100}),
+                }[domain]
+                await self.hass.services.async_call(
+                    domain, service, {ATTR_ENTITY_ID: entity_id, **payload}, blocking=True
+                )
+            elif domain == "water_heater" and arguments.get("value") is not None:
+                await self.hass.services.async_call(
+                    "water_heater",
+                    "set_temperature",
+                    {ATTR_ENTITY_ID: entity_id, "temperature": float(arguments["value"])},
+                    blocking=True,
+                )
             elif domain == "cover" and arguments.get("value") is not None:
                 await self.hass.services.async_call(
                     "cover",
@@ -1065,10 +1134,25 @@ class LocalIntentHandler:
         targets = self._resolve(conversation_id, arguments, entities)
         if not service or not targets:
             return "Не понял."
+        extra = {}
+        if service == "volume_mute":
+            extra = {"is_volume_muted": arguments.get("action") == "mute"}
         for entity_id in targets:
             await self.hass.services.async_call(
-                "media_player", service, {ATTR_ENTITY_ID: entity_id}, blocking=True
+                "media_player", service, {ATTR_ENTITY_ID: entity_id, **extra}, blocking=True
             )
+        return "Готово."
+
+    async def _mode(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> str:
+        targets = self._resolve(conversation_id, arguments, entities)
+        mode = arguments.get("mode")
+        if not targets or mode not in HVAC_MODES:
+            return "Не понял режим."
+        for entity_id in targets:
+            await self.hass.services.async_call(
+                "climate", "set_hvac_mode", {ATTR_ENTITY_ID: entity_id, "hvac_mode": mode}, blocking=True
+            )
+        self._remember_last(conversation_id, targets[0])
         return "Готово."
 
     async def _script(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> str:
