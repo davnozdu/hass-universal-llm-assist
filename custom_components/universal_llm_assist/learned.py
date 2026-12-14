@@ -55,6 +55,9 @@ def looks_plausible(phrase: str, actions: Iterable[Sequence[Any]], known: Iterab
     Поэтому сверяем домен из фразы с доменом прибора в вызове, а для датчиков — ещё и тип.
     """
     text = phrase_key(phrase)
+    # «не включай свет» трижды подряд не делает команду «включи свет».
+    if re.search(r"\b(?:не|ни|нет|кроме|нельзя)\b", text):
+        return False
     wanted = {
         domain
         for domain, words in DOMAIN_WORDS.items()
@@ -87,7 +90,8 @@ def looks_plausible(phrase: str, actions: Iterable[Sequence[Any]], known: Iterab
             haystack = str(entity_id).lower()
             if any(kind in haystack for kind in kinds):
                 return True
-            continue
+            # Спросили влажность, а вызов читает температуру — это ошибка, а не команда.
+            return False
         return False
     return True
 

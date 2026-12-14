@@ -113,8 +113,18 @@ class VoiceFilterTests(unittest.TestCase):
                     )
                 )
 
+    def test_air_and_light_sensors_are_shown(self):
+        # «какое качество воздуха», «насколько светло» — модель v5 обучена на этих датчиках.
+        for kind in ("pm25", "illuminance"):
+            with self.subTest(kind=kind):
+                self.assertTrue(
+                    intents.usable_for_voice(
+                        entity_id="sensor.zal_x", domain="sensor", device_class=kind
+                    )
+                )
+
     def test_other_sensors_are_hidden(self):
-        for kind in (None, "timestamp", "pm25", "illuminance"):
+        for kind in (None, "timestamp", "battery", "signal_strength"):
             with self.subTest(kind=kind):
                 self.assertFalse(
                     intents.usable_for_voice(

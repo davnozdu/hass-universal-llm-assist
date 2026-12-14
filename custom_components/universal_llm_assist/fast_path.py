@@ -117,13 +117,41 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def number_from(text: str, default: int | None = None) -> int | None:
-    """«тридцать», «30%», «30 процентов» -> 30."""
-    digits = re.search(r"(\d{1,3})", text)
+_UNITS = {"ноль": 0, "один": 1, "одну": 1, "два": 2, "две": 2, "три": 3, "четыре": 4, "пять": 5, "шесть": 6,
+          "семь": 7, "восемь": 8, "девять": 9, "десять": 10, "одиннадцать": 11, "двенадцать": 12,
+          "тринадцать": 13, "четырнадцать": 14, "пятнадцать": 15, "шестнадцать": 16, "семнадцать": 17,
+          "восемнадцать": 18, "девятнадцать": 19}
+_TENS = {"двадцать": 20, "тридцать": 30, "сорок": 40, "пятьдесят": 50, "шестьдесят": 60, "семьдесят": 70,
+         "восемьдесят": 80, "девяносто": 90}
+_NUMBER_WORDS = {**_UNITS, **_TENS, "сто": 100}
+
+
+def parse_number(words: Sequence[str], start: int) -> tuple[int | None, int]:
+    """Число из цифр или слов («двадцать пять») с позиции start -> (значение, позиция после)."""
+    if start >= len(words):
+        return None, start
+    digits = re.fullmatch(r"(\d{1,4})%?", words[start])
     if digits:
-        return int(digits.group(1))
-    for word, value in NUMBERS.items():
-        if word in text:
+        return int(digits.group(1)), start + 1
+    total, previous, index = 0, None, start
+    while index < len(words) and words[index] in _NUMBER_WORDS:
+        value = _NUMBER_WORDS[words[index]]
+        if previous is not None and not (
+            (previous == 100 and value < 100) or (previous in _TENS.values() and 0 < value < 10)
+        ):
+            return None, start
+        total += value
+        previous = value
+        index += 1
+    return (total, index) if index > start else (None, start)
+
+
+def number_from(text: str, default: int | None = None) -> int | None:
+    """«тридцать», «двадцать пять», «30%» -> число (целыми словами, а не подстроками)."""
+    words = normalize(text).split()
+    for index in range(len(words)):
+        value, _ = parse_number(words, index)
+        if value is not None:
             return value
     return default
 
@@ -1157,13 +1185,13 @@ def mentions_light(text: str) -> bool:
     return any(word.rstrip("аеуоыи") == "свет" for word in text.split())
 
 
-def match(
+def _match_unguarded(
     phrase: str,
     entities: Sequence[Entity],
     aliases: dict[str, str] | None = None,
     _allow_split: bool = True,
 ) -> list[Action] | None:
-    """Вернуть действия, если фраза разбирается шаблоном. Иначе None -> модель."""
+    """Разбор шаблонами без защитного слоя: его вызывает только match()."""
     text = normalize(phrase)
     if not text:
         return None
@@ -1435,4 +1463,90 @@ def match(
             second = pick(chunk, entities, "light" if mentions_light(chunk) else None)
             if second is not None and second.entity_id != target.entity_id:
                 actions.append(Action("set_device_state", {"entity_id": second.entity_id, "service": second_service}))
+    return actions
+
+
+NEGATION_WORDS = frozenset({"не", "ни", "нет", "без", "кроме", "нельзя", "неа"})
+DOUBT_WORDS = frozenset({
+    "почему", "зачем", "когда", "если", "потом", "затем", "позже", "после", "перед", "пока", "пусть",
+    "завтра", "послезавтра", "вчера", "вечером", "утром", "ночью", "днем", "днём", "утра", "вечера",
+    "ночи", "дня", "понедельник", "вторник", "среду", "четверг", "пятницу", "субботу", "воскресенье",
+    "погоди", "подожди", "стой", "стоп", "будильник", "таймер", "напомни", "оставь", "оставить", "кроме",
+})
+_DURATION = re.compile(r"\bна (?:\S+ ){0,2}?(?:секунд\w*|минут\w*|час\w*|ночь|день|вечер|утро)\b")
+_CLOCK_TIME = re.compile(r"\bв (?:\d{1,2}|\S+ (?:часов|часа|час))\b|\b\d{1,2}[:.]\d{2}\b")
+_AFTER = re.compile(r"\b(?:через|спустя)\b")
+
+
+def _delay_ok(text: str) -> bool:
+    """«через N минут» — единственный отложенный оборот, который первый этап умеет исполнять."""
+    words = text.split()
+    if words.count("через") + words.count("спустя") > 1:
+        return False
+    for index, word in enumerate(words):
+        if word not in ("через", "спустя"):
+            continue
+        value, end = parse_number(words, index + 1)
+        unit = words[end] if end < len(words) else ""
+        if value is None and unit == "минуту":
+            return True
+        return value is not None and 0 < value <= 24 * 60 and unit in ("минуту", "минуты", "минут")
+    return True
+
+
+def _doubtful(text: str) -> bool:
+    words = text.split()
+    wordset = set(words)
+    if wordset & NEGATION_WORDS and "чтобы" not in wordset:
+        return True  # «не включай», «кроме кухни»; «нужно чтобы…» разбирают шаблоны ниже
+    if wordset & DOUBT_WORDS:
+        return True
+    if _DURATION.search(text) or _CLOCK_TIME.search(text):
+        return True
+    if _AFTER.search(text) and not _delay_ok(text):
+        return True
+    return False
+
+
+def _chunks(text: str) -> list[str]:
+    """Части фразы по «и»/запятой, где есть хоть одно значимое слово."""
+    parts = [part.strip() for part in re.split(r"\bи\b|,", text)]
+    return [part for part in parts if set(part.split()) - FILLER - set(PLACE_PREPOSITIONS)]
+
+
+
+def match(
+    phrase: str,
+    entities: Sequence[Entity],
+    aliases: dict[str, str] | None = None,
+    _allow_split: bool = True,
+) -> list[Action] | None:
+    """Вернуть действия, если фраза разбирается шаблоном. Иначе None -> модель.
+
+    Первый этап исполняет мгновенно и без переспроса, поэтому при любом сомнении
+    молчит: отрицание («не включай»), «кроме кухни», время («в 7 часов», «завтра»),
+    «погоди», будильник — всё это решают модель или облако.
+    """
+    text = normalize(phrase)
+    if not text:
+        return None
+    if _doubtful(text):
+        if set(text.split()) & (NEGATION_WORDS | DOUBT_WORDS) or _CLOCK_TIME.search(text):
+            return None
+        script = named_script(text, [e for e in entities if e.domain == "script"], entities, aliases or {})
+        return script if script and script[0].name == "run_script" else None
+    if any(word in text for word in ALL_LIGHT) and set(place_words(text)) - {
+        "доме", "дом", "квартире", "квартиру", "всем", "всей", "везде"
+    }:
+        return None
+    actions = _match_unguarded(phrase, entities, aliases, _allow_split)
+    if not actions:
+        return actions
+    whole_house = {"доме", "дом", "квартире", "квартиру", "всем", "всей", "везде"}
+    if any(a.arguments.get("entity_id") == "all" for a in actions):
+        if set(place_words(text)) - whole_house:
+            return None
+    targets = sum(max(1, len(a.arguments.get("entity_ids") or [])) for a in actions)
+    if len(_chunks(text)) > targets:
+        return None
     return actions
