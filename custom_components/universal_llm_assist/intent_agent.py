@@ -45,6 +45,7 @@ from .fast_path import (
     pick_fallback,
     drop_switch_on_question,
     steer_light,
+    unit_lights,
     has_action_verb,
     has_signal,
     match as fast_match,
@@ -803,6 +804,7 @@ class LocalIntentHandler:
         # Вопрос «какая температура на кухне» модель закрывала включением трёх ламп.
         actions = drop_switch_on_question(actions, phrase)
         actions = steer_light(phrase, actions, entities)
+        actions = unit_lights(phrase, actions, entities, self._settings.area_aliases)
         LOGGER.debug(
             "после фильтра вопроса: kinds=%s verbs=%s -> %s",
             sensor_kinds(phrase),
