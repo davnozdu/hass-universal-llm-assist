@@ -667,20 +667,11 @@ def light_only_phrase(text: str) -> bool:
     return not left
 
 
-def all_lights_in_place(
-    phrase: str, entities: Sequence[Entity], place: str
-) -> tuple[list[str], list[str]]:
-    """Светильники комнаты: основные и «добавочные» (ночник, ambilight, лента).
+LAMP_PLURAL_WORDS = frozenset({"лампы", "лампочки", "светильники", "люстры"})
 
-    «Выключи свет на кухне» — это потолочный свет, а не заодно ночник: добавочные
-    попадают в ответ только когда основных в комнате нет. Запасной список нужен
-    на случай, когда всё основное уже погашено, а добавочное горит: тогда человеку
-    именно его и надо выключить.
-    Технику (увлажнитель, вентилятор) не трогаем.
-    """
-    words = set(normalize(phrase).split())
-    if not wants_light(phrase) and not words & STRIP_PHRASE_WORDS:
-        return [], []
+
+def room_lights(entities: Sequence[Entity], place: str) -> tuple[list[str], list[str], list[str]]:
+    """Светильники комнаты по категориям: (обычные лампы, ночники, ленты и подсветка)."""
     registered = any(area_hit(entity, place) for entity in entities)
     lights = [
         entity
@@ -695,13 +686,30 @@ def all_lights_in_place(
     strips = [entity.entity_id for entity in lights if names_strip(entity)]
     nights = [entity.entity_id for entity in lights if names_night(entity) and not names_strip(entity)]
     lamps = [entity.entity_id for entity in lights if not names_strip(entity) and not names_night(entity)]
-    # «Выключи весь свет в зале» — всё: лампы, ночник, ленты и подсветка.
-    if words & WHOLE_PHRASE_WORDS:
-        whole = lamps + nights + strips
-        return (whole, []) if whole else ([], [])
+    return lamps, nights, strips
+
+
+def all_lights_in_place(
+    phrase: str, entities: Sequence[Entity], place: str
+) -> tuple[list[str], list[str]]:
+    """Светильники комнаты: основные и «добавочные» (ночник, ambilight, лента).
+
+    «Выключи свет на кухне» — это потолочный свет, а не заодно ночник: добавочные
+    попадают в ответ только когда основных в комнате нет. Запасной список нужен
+    на случай, когда всё основное уже погашено, а добавочное горит: тогда человеку
+    именно его и надо выключить.
+    Технику (увлажнитель, вентилятор) не трогаем.
+    """
+    words = set(normalize(phrase).split())
+    # Слова «лента», «ночник», «лампы» запускают разбор только в команде: «что с ночником» — вопрос.
+    named = bool(words & (STRIP_PHRASE_WORDS | LAMP_PLURAL_WORDS | {"ночник", "ночники"}))
+    if not wants_light(phrase) and not (named and has_action_verb(normalize(phrase))):
+        return [], []
+    lamps, nights, strips = room_lights(entities, place)
+    # Слово категории главнее слова «все»: «все ленты» — это только ленты, а не весь свет.
     # «Выключи ленту в зале» — только ленты и подсветка комнаты.
     if words & STRIP_PHRASE_WORDS:
-        if words & STRIP_PLURAL_WORDS or len(strips) <= 1:
+        if words & (STRIP_PLURAL_WORDS | WHOLE_PHRASE_WORDS) or len(strips) <= 1:
             return (strips, []) if strips else ([], [])
         # Одна лента в единственном числе, а лент несколько: одинаковые по названию — все,
         # разные — не угадываем (отдаём модели).
@@ -710,6 +718,13 @@ def all_lights_in_place(
     # «Ночник» назван — только ночник.
     if words & {"ночник", "ночники"}:
         return (nights, []) if nights else ([], [])
+    # «Все лампы» и просто «лампы» — все обычные лампы комнаты, без ночника и лент.
+    if words & LAMP_PLURAL_WORDS:
+        return (lamps, []) if lamps else ([], [])
+    # «Выключи весь свет в зале» — всё: лампы, ночник, ленты и подсветка.
+    if words & WHOLE_PHRASE_WORDS:
+        whole = lamps + nights + strips
+        return (whole, []) if whole else ([], [])
     # Просто «свет в зале»: потолочные лампы. Ночник — запасной, только если лампы погашены.
     # Ленту и подсветку сюда не добавляем никогда.
     if len(lamps) == 1:
@@ -718,7 +733,17 @@ def all_lights_in_place(
         # Несколько ламп с одним названием — для человека это одна единица: переключаем все.
         # С разными названиями — какую, неизвестно: отдаём модели.
         names = {entity.name for entity in entities if entity.entity_id in lamps}
-        return (lamps, nights) if len(names) == 1 else ([], [])
+        if len(names) == 1:
+            return lamps, nights
+        # Название ровно «Свет <комната>» — это и есть «свет в комнате», остальные лампы — другие единицы.
+        root = normalize(place)[: max(3, len(normalize(place)) - 2)]
+        plain = [
+            entity.entity_id
+            for entity in entities
+            if entity.entity_id in lamps
+            and [t for t in normalize(entity.name).split() if not t.startswith(root)] == ["свет"]
+        ]
+        return (plain, nights) if len(plain) == 1 else ([], [])
     return nights, []
 
 
@@ -765,13 +790,14 @@ def unit_lights(
         if ids is None or ids == ["all"]:
             result.append(action)
             continue
-        if (whole or named_strip) and len(rooms) == 1:
-            # «Весь свет» — вся группа комнаты; «лента в зале» — только ленты комнаты.
+        grouped = whole or named_strip or named_night or bool(words & LAMP_PLURAL_WORDS)
+        if grouped and len(rooms) == 1:
+            # «Весь свет» — вся группа комнаты; «ленты», «ночник», «лампы» — только эта категория.
             main, extra = all_lights_in_place(text, entities, rooms[0])
-            group = main + extra if whole else main
+            group = main + extra
             result.append(_with_ids(action, group) if group else action)
             continue
-        if whole:
+        if grouped:
             result.append(action)
             continue
         keep = [
@@ -1341,8 +1367,11 @@ def _match_unguarded(
         places = places + implied_places(text, entities, places)
     if len(places) == 1 and light_only_phrase(text):
         whole_room, spare = all_lights_in_place(text, entities, places[0])
-        if not whole_room and set(text.split()) & STRIP_PHRASE_WORDS:
-            # Лент или подсветки в этой комнате нет — не подменяем ночником, пусть решит модель.
+        if not whole_room and (
+            set(text.split()) & STRIP_PHRASE_WORDS or len(room_lights(entities, places[0])[0]) > 1
+        ):
+            # Лент в комнате нет или ламп несколько с разными названиями — не угадываем
+            # и не подменяем ночником: пусть решит модель.
             return None
         if whole_room:
             service = (
