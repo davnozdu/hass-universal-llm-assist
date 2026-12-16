@@ -712,17 +712,20 @@ class LocalIntentHandler:
 
     @classmethod
     def model_system(
-        cls, phrase: str, entities: list[Entity], area_aliases: dict[str, str] | None = None
+        cls,
+        phrase: str,
+        entities: list[Entity],
+        area_aliases: dict[str, str] | None = None,
+        style: str | None = None,
     ) -> tuple[str, dict[str, str]]:
         """Промпт модели для фразы. Начало (инструменты, все зоны дома, сценарии, сцены,
         пылесос, погода) одинаково у любой фразы — llama-server берёт его из кэша."""
+        areas = sorted({e.area for e in entities if e.area})
+        if (style or model_prompt.PROMPT_STYLE) == "full" and len(entities) <= model_prompt.FULL_HOUSE_MAX:
+            # Весь дом в постоянном порядке: промпт не зависит от фразы и целиком лежит в кэше.
+            return model_prompt.build(entities, area_aliases, all_areas=areas)
         chosen = cls._select_prompt_entities(phrase, entities, area_aliases)
-        return model_prompt.build(
-            chosen,
-            area_aliases,
-            all_areas=sorted({e.area for e in entities if e.area}),
-            stable_first=True,
-        )
+        return model_prompt.build(chosen, area_aliases, all_areas=areas, stable_first=True)
 
     async def _async_model_actions(self, phrase: str, entities: list[Entity]) -> list[Action] | None:
         """Спросить локальную модель. None — она не ответила или это не команда дому."""
@@ -767,7 +770,8 @@ class LocalIntentHandler:
         if not actions:
             content = str(message.get("content") or "")
             actions = parse_calls(content)
-            if len(actions) != content.count("call:"):
+            if len(actions) != model_prompt.count_call_markers(content):
+                # Вызов недописан или испорчен: лучше облако, чем половина команды.
                 return None
             if not actions:
                 # «Не команда.» или пустой ответ: модель честно отказалась.

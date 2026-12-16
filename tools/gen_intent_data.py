@@ -493,11 +493,12 @@ def translit_slug(text: str) -> str:
 
 
 class House:
-    def __init__(self, rng: random.Random, rooms: list[Room], scripts, scenes, size: int, real_style: bool):
+    def __init__(self, rng: random.Random, rooms: list[Room], scripts, scenes, size: int, real_style: bool,
+                 max_rooms: int = 8):
         self.rng = rng
         self.ents: list[Ent] = []
         self.ids: set[str] = set()
-        self.rooms = rng.sample(rooms, k=min(len(rooms), rng.randint(2, 8)))
+        self.rooms = rng.sample(rooms, k=min(len(rooms), rng.randint(2, max_rooms)))
         indoor = [k for k in DEVICES if k.rooms == "in"]
         outdoor = [k for k in DEVICES if k.rooms == "out"]
         roomless = [k for k in DEVICES if k.rooms == "none"]
@@ -1108,13 +1109,8 @@ def gen_negative(rng: random.Random, house: House, handle: dict[str, str]) -> Ex
 
 # ------------------------------------------------------------- сборка строк
 def target_text(calls: list[tuple[str, dict]]) -> str:
-    if not calls:
-        return mp.NO_CALL + "<end_of_turn>"
-    body = "".join(
-        f"<start_function_call>call:{name}{json.dumps(args, ensure_ascii=False, separators=(',', ':'))}<end_function_call>"
-        for name, args in calls
-    )
-    return body + "<end_of_turn>"
+    # Тот же код, что разбирает ответ в интеграции: короткая запись `name(7,turn_on)`.
+    return mp.answer_text(calls)
 
 
 def prompt_subset(rng: random.Random, house: House, needed: set[str], limit: int) -> list[Ent]:
@@ -1131,14 +1127,23 @@ def prompt_subset(rng: random.Random, house: House, needed: set[str], limit: int
     return keep[:max(limit, len(keep))]
 
 
-def make_rows(seed: int, count: int, rooms, scripts, scenes, real_style_share: float) -> list[dict]:
+def make_rows(seed: int, count: int, rooms, scripts, scenes, real_style_share: float,
+              style: str = "selected") -> list[dict]:
+    """style: "selected" — в промпте часть дома, как в интеграции до 30 устройств под фразу;
+    "full" — весь дом (до ~150 устройств) в постоянном порядке, как mp.PROMPT_STYLE = "full"."""
     rng = random.Random(seed)
     rows: list[dict] = []
     seen: set[tuple[str, str]] = set()
     while len(rows) < count:
-        size = rng.choice((4, 6, 8, 10, 12, 15, 18, 20, 25, 30, 35, 40, 45))
-        house = House(rng, rooms, scripts, scenes, size, rng.random() < real_style_share)
-        limit = rng.choice((12, 16, 20, 25, 30, 40, 45, 55))
+        if style == "full":
+            size = rng.choice((6, 10, 15, 20, 30, 40, 50, 60, 75, 90, 105, 120, 135, 150))
+            house = House(rng, rooms, scripts, scenes, size, rng.random() < real_style_share, max_rooms=12)
+            limit = 10 ** 6
+        else:
+            size = rng.choice((4, 6, 8, 10, 12, 15, 18, 20, 25, 30, 35, 40, 45))
+            house = House(rng, rooms, scripts, scenes, size, rng.random() < real_style_share)
+            limit = rng.choice((12, 16, 20, 25, 30, 40, 45, 55))
+        areas = sorted({e.area for e in house.ents if e.area})
         for _ in range(rng.randint(6, 14)):
             # Номера зависят от состава промпта: сначала выбираем, потом строим промпт.
             ids = {e.entity_id: str(i) for i, e in enumerate(house.ents)}  # временные, ниже заменим
@@ -1167,8 +1172,12 @@ def make_rows(seed: int, count: int, rooms, scripts, scenes, real_style_share: f
                         needed.add(back[args[key]])
                 for item in args.get("entity_ids", []):
                     needed.add(back[item])
-            subset = prompt_subset(rng, house, needed, limit)
-            system, handles = mp.build(subset, house.aliases)
+            if style == "full":
+                system, handles = mp.build(house.ents, house.aliases, all_areas=areas)
+            else:
+                # Как в интеграции: сценарии/сцены/пылесос первыми, зоны — всего дома.
+                subset = prompt_subset(rng, house, needed, limit)
+                system, handles = mp.build(subset, house.aliases, all_areas=areas, stable_first=True)
             rev = {eid: hnd for hnd, eid in handles.items()}
             calls = []
             for name, args in ex.calls:
@@ -1201,13 +1210,14 @@ def main() -> None:
     parser.add_argument("--train", type=int, default=70000)
     parser.add_argument("--eval", type=int, default=1500)
     parser.add_argument("--seed", type=int, default=20261214)
+    parser.add_argument("--style", choices=("selected", "full"), default="selected")
     args = parser.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    train = make_rows(args.seed, args.train, ROOMS_TRAIN, SCRIPTS, SCENES, 0.35)
+    train = make_rows(args.seed, args.train, ROOMS_TRAIN, SCRIPTS, SCENES, 0.35, args.style)
     # Проверка обобщения: новые комнаты, новые сценарии и сцены, другой seed.
     unseen = make_rows(args.seed + 1, args.eval, ROOMS_EVAL + ROOMS_TRAIN[:4], SCRIPTS_EVAL + SCRIPTS[:3],
-                       SCENES_EVAL, 0.5)
+                       SCENES_EVAL, 0.5, args.style)
     for name, rows in (("train.jsonl", train), ("eval_unseen.jsonl", unseen)):
         with open(out / name, "w", encoding="utf-8") as handle:
             for row in rows:
