@@ -478,6 +478,64 @@ def names_host_metric(entity: Entity) -> bool:
 
 
 
+# «Ленту один», «первую ленту», «ленту 2» — номер прибора среди одинаково названных.
+SPOKEN_NUMBERS = {
+    "один": 1, "одну": 1, "одна": 1, "первый": 1, "первую": 1, "первая": 1, "первое": 1,
+    "два": 2, "две": 2, "второй": 2, "вторую": 2, "вторая": 2, "второе": 2,
+    "три": 3, "третий": 3, "третью": 3, "третья": 3, "третье": 3,
+    "четыре": 4, "четвертый": 4, "четвертую": 4, "четвертая": 4,
+}
+
+
+def spoken_number(text: str) -> int | None:
+    """Номер из фразы: «1», «один», «первую» — только 1–9, иначе None."""
+    for word in normalize(text).split():
+        if word.isdigit() and 1 <= int(word) <= 9:
+            return int(word)
+        if word in SPOKEN_NUMBERS:
+            return SPOKEN_NUMBERS[word]
+    return None
+
+
+def _number_and_base(entity: Entity) -> tuple[int | None, str]:
+    """Номер в названии («Lenta1 Light», «Свет зал 2») и название без номера."""
+    name = normalize(entity.name or "")
+    groups = re.findall(r"\d+", name)
+    if len(groups) == 1 and len(groups[0]) <= 2:
+        return int(groups[0]), re.sub(r"\s+", " ", re.sub(r"\d+", " ", name)).strip()
+    tail = re.search(r"_(\d)$", entity.entity_id)
+    if tail:
+        return int(tail.group(1)), name
+    return None, name
+
+
+def numbered_exact(pool: Sequence[Entity], number: int) -> list[Entity] | None:
+    """Приборы с названным номером среди одинаково названных, иначе None."""
+    groups: dict[str, list[tuple[int | None, Entity]]] = {}
+    for entity in pool:
+        value, base = _number_and_base(entity)
+        groups.setdefault(base, []).append((value, entity))
+    for members in groups.values():
+        numbers = {value for value, _ in members if value is not None}
+        if len(members) < 2 or not numbers:
+            continue
+        exact = [entity for value, entity in members if value == number]
+        if not exact and number == 1:
+            exact = [entity for value, entity in members if value is None]
+        if exact:
+            return exact
+    return None
+
+
+def numbered_pick(pool: Sequence[Entity], number: int) -> list[Entity]:
+    """Оставить в пуле названный номер среди нумерованных близнецов; иначе пул не меняется."""
+    exact = numbered_exact(pool, number)
+    if not exact:
+        return list(pool)
+    base = _number_and_base(exact[0])[1]
+    return exact + [entity for entity in pool if _number_and_base(entity)[1] != base]
+
+
 def numbered_twins(candidates: Sequence[Entity]) -> bool:
     """«Свет зал» и «Свет зал 2» — одно название с номером: только их и стоит спрашивать.
 
@@ -663,7 +721,17 @@ def light_only_phrase(text: str) -> bool:
         - STRIP_PHRASE_WORDS
         - {"ночник", "ночники", "в", "на", "и"}
     )
-    left = {word for word in left if not word.isdigit()}
+    strip_named = bool(set(text.split()) & STRIP_PHRASE_WORDS)
+    # «Второй свет в зале» — парный прибор zal_2, это разбирает отдельное правило: такие слова не отбрасываем.
+    left = {
+        word
+        for word in left
+        if not word.isdigit()
+        and not (
+            word in SPOKEN_NUMBERS
+            and (strip_named or not any(word.startswith(ordinal) for ordinal in ORDINALS))
+        )
+    }
     return not left
 
 
@@ -711,6 +779,12 @@ def all_lights_in_place(
     if words & STRIP_PHRASE_WORDS:
         if words & (STRIP_PLURAL_WORDS | WHOLE_PHRASE_WORDS) or len(strips) <= 1:
             return (strips, []) if strips else ([], [])
+        # «Ленту один» — по номеру среди нумерованных лент комнаты.
+        number = spoken_number(phrase)
+        if number is not None:
+            exact = numbered_exact([entity for entity in entities if entity.entity_id in strips], number)
+            if exact and len(exact) == 1:
+                return [exact[0].entity_id], []
         # Одна лента в единственном числе, а лент несколько: одинаковые по названию — все,
         # разные — не угадываем (отдаём модели).
         names = {entity.name for entity in entities if entity.entity_id in strips}
@@ -883,6 +957,9 @@ def tie_candidates(
             if paired:
                 pool = paired
             break
+    spoken = spoken_number(phrase)
+    if spoken is not None and not any(ordinal in phrase for ordinal in ORDINALS):
+        pool = numbered_pick(pool, spoken)
     if places:
         registered = [place for place in places if any(area_hit(e, place) for e in entities)]
         pool = [e for e in pool if not e.area or all(area_hit(e, place) for place in registered)]

@@ -48,6 +48,7 @@ from .const import (
 )
 from .budget import clamp_budget
 from .fast_path import parse_area_aliases
+from .history import HistoryLog
 from .intent_agent import IntentSettings, LocalIntentHandler
 from .settings import merged_settings
 from . import local_llama
@@ -210,6 +211,7 @@ class UniversalLLMConversation(
                     ),
                     learned=await async_get_learned(self.hass),
                     on_learned=lambda: async_save_learned(self.hass),
+                    history=HistoryLog(self.hass.config.path("universal_llm_assist_history")),
                 )
                 _LOCAL_HANDLERS[self.entry.entry_id] = (handler, key)
             else:

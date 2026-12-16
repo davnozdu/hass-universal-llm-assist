@@ -55,3 +55,34 @@ class LightUnitsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NumberedStripsTest(unittest.TestCase):
+    HOUSE2 = [
+        Entity("light.kitchen", "Свет кухня", "Кухня", "light"),
+        Entity("light.k_strip_1", "Лента кухня 1", "Кухня", "light"),
+        Entity("light.k_strip_2", "Лента кухня 2", "Кухня", "light"),
+    ]
+
+    def ids(self, phrase):
+        actions = fast_path.match(phrase, self.HOUSE2, {})
+        if not actions:
+            return None
+        arguments = actions[0].arguments
+        return sorted(arguments.get("entity_ids") or [arguments.get("entity_id")])
+
+    def test_number_picks_the_strip(self):
+        for phrase in ("включи ленту 1 на кухне", "включи ленту один на кухне", "включи первую ленту на кухне"):
+            self.assertEqual(self.ids(phrase), ["light.k_strip_1"], phrase)
+        for phrase in ("включи ленту 2 на кухне", "включи ленту два на кухне", "включи вторую ленту на кухне"):
+            self.assertEqual(self.ids(phrase), ["light.k_strip_2"], phrase)
+
+    def test_plural_is_both_and_unnumbered_goes_to_the_model(self):
+        self.assertEqual(self.ids("включи ленты на кухне"), ["light.k_strip_1", "light.k_strip_2"])
+        self.assertIsNone(self.ids("включи ленту на кухне"))
+
+    def test_spoken_number_equals_digit_in_learned_rules(self):
+        from custom_components.universal_llm_assist import learned
+
+        self.assertEqual(learned.similarity("включи ленту 1", "включи ленту один"), 1.0)
+        self.assertEqual(learned.similarity("включи ленту 1", "включи ленту два"), 0.0)

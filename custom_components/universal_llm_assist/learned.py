@@ -186,6 +186,18 @@ LEARNED_FILLERS = frozenset(
 )
 
 
+_SPOKEN_DIGITS = {
+    "один": "1", "одну": "1", "одна": "1", "первый": "1", "первую": "1", "первая": "1",
+    "два": "2", "две": "2", "второй": "2", "вторую": "2", "вторая": "2",
+    "три": "3", "третий": "3", "третью": "3", "третья": "3",
+}
+
+
+def _digits_for_words(key: str) -> str:
+    """«Ленту один» и «ленту 1» — одна фраза: число прописью заменяем цифрой."""
+    return " ".join(_SPOKEN_DIGITS.get(word, word) for word in key.split())
+
+
 def _content_words(key: str) -> list[str]:
     words = [w for w in key.split() if w not in LEARNED_FILLERS]
     return words or key.split()
@@ -198,7 +210,7 @@ def similarity(left: str, right: str) -> float:
     к окончаниям и ошибкам распознавания речи), игнорируя вежливые слова-паразиты.
     Противоположные глаголы и отрицания разводят фразы намеренно.
     """
-    first, second = phrase_key(left), phrase_key(right)
+    first, second = _digits_for_words(phrase_key(left)), _digits_for_words(phrase_key(right))
     if not first or not second:
         return 0.0
     if first == second:
