@@ -691,10 +691,12 @@ def implied_places(text: str, entities: Sequence[Entity], places: Sequence[str])
 EXTRA_LIGHT_MARKERS = (
     "nightlight", "ambilight", "лент", "led_ring", "гирлянд", "ночник", "подсвет", "strip", "magichome",
 )
+# Начала слов, которыми называют добавочный свет: «подсветку», «ленту», «ночник».
+EXTRA_LIGHT_HEADS = ("подсвет", "подсвед", "лент", "ночник", "амбилайт", "гирлянд", "светодиод")
 # Слова в имени, по которым видно, что прибор — светильник.
 LAMP_NAME_WORDS = (
     "свет", "ламп", "люстр", "лент", "ночник", "подсвет", "светильник", "гирлянд", "торшер",
-    "плафон", "софит", "спот", "абажур", "прожектор", "фонар",
+    "плафон", "софит", "спот", "абажур", "прожектор", "фонар", "освещ", "иллюминац",
 )
 
 
@@ -904,6 +906,19 @@ def tie_candidates(
             # Лампа спальни его не объясняет — молчим, дальше решают другие правила.
             return None, []
 
+    # «Телевизор» без слова про свет — это телевизор, а не «Подсветка телевизора»:
+    # в имени лампы прибор стоит в родительном падеже, главное слово там — «подсветка».
+    if named_device and not wants_light(phrase) and not any(
+        word.startswith(EXTRA_LIGHT_HEADS) for word in words
+    ):
+        devices = [entity for entity in pool if entity.domain != "light"]
+        if (
+            devices
+            and len(devices) < len(pool)
+            and any(explained_tokens(entity, named_device) for entity in devices)
+        ):
+            pool = devices
+
     # «свет/лампа/люстра» без слова «ночник» — это не ночник, но только если есть выбор:
     # в комнате, где кроме ночника ничего нет, ночник и есть ответ.
     if wants_light(phrase):
@@ -926,6 +941,16 @@ def tie_candidates(
         for word in words - set(places) - FILLER - GENERIC - set(ACTION_FORMS):
             owners = [entity for entity in entities if explains(entity, word)]
             if owners and not any(entity.domain in pool_domains for entity in owners):
+                outside.add(word)
+            elif (
+                owners
+                and not wants_light(phrase)
+                and not any(item.startswith(EXTRA_LIGHT_HEADS) for item in words)
+                and any(entity.domain not in pool_domains for entity in owners)
+                and all(names_extra_light(entity) for entity in owners if entity.domain in pool_domains)
+            ):
+                # «Телевизор» объясняют и LG TV, и «Подсветка телевизора». Без слова
+                # «подсветка» просят сам телевизор: лампу здесь не берём.
                 outside.add(word)
         if outside:
             return None, []
@@ -1404,7 +1429,9 @@ def bare_room(text: str, entities: Sequence[Entity]) -> str | None:
     found = [
         word
         for word in text.split()
-        if len(word) > 3
+        # «зал» короче четырёх букв, но это целая комната: короткое слово берём,
+        # только если оно и есть имя зоны.
+        if (len(word) > 3 or any(word in area.split() for area in areas))
         and word not in LIGHT_WORD_FORMS
         and word not in ACTION_FORMS
         and not any(verb in word for verb in ON_WORDS + OFF_WORDS)
@@ -1744,8 +1771,10 @@ def _match_unguarded(
         if action is not None:
             return action
 
-    # Яркость: «яркость 30», «ярче», «тусклее на 20»
-    if "ярк" in text or "процент" in text or any(word in text for word in UP_WORDS + DOWN_WORDS):
+    # Яркость: «яркость 30», «ярче», «тусклее на 20». «Прибавь звук» — это не яркость.
+    if not any(word in text for word in ("звук", "громк", "громч", "тише")) and (
+        "ярк" in text or "процент" in text or any(word in text for word in UP_WORDS + DOWN_WORDS)
+    ):
         target, tied = tie_candidates(text, entities, "light")
         if target is not None and target.domain == "light":
             if any(word in text for word in DOWN_WORDS):
@@ -2063,9 +2092,23 @@ def device_command(text: str, entities: Sequence[Entity]) -> list[Action] | None
                 return [Action("set_mode", {"entity_id": target.entity_id, "mode": mode})]
 
     # Шторы: открыть, закрыть, наполовину.
-    if any(root in text for root in COVER_WORDS):
+    gate = any(word.startswith("ворот") for word in words)
+    if any(root in text for root in COVER_WORDS) or gate:
         target = only_one(entities, "cover", text)
         if target is None:
+            # Штор и ворот в доме несколько: берём тот, чьё имя называет то же слово.
+            roots = [root for root in COVER_WORDS + ("ворот",) if root in text]
+            same = [
+                entity
+                for entity in entities
+                if entity.domain == "cover"
+                and any(root in normalize(f"{entity.name or ''} {' '.join(aliases(entity))}") for root in roots)
+            ]
+            target = only_one(same, "cover", text)
+        if target is None:
+            return None
+        if gate and not any(word.startswith(COVER_CLOSE) for word in words):
+            # Ворота голосом только закрываем, как и замок: открыть — решает человек.
             return None
         if any(word in text for word in ("наполовину", "половину", "на половину")):
             return [Action("set_device_value", {"entity_id": target.entity_id, "value": 50})]
@@ -2171,8 +2214,10 @@ def backlight_command(text: str, entities: Sequence[Entity]) -> list[Action] | N
         entity for entity in entities
         if entity.domain == "light" and "подсветк" in normalize(entity.name or "") and in_place(entity, places[0])
     ]
+    if len(named) == 1:
+        return [Action("set_device_state", {"entity_id": named[0].entity_id, "service": service})]
     if named:
-        return None  # прибор так и называется — его найдут обычные правила
+        return None  # таких несколько — пусть решают обычные правила или модель
     _, extra = all_lights_in_place(f"свет в {places[0]}", entities, places[0])
     # Подсветка — это лента или Ambilight; ночник так не называют.
     by_id = {entity.entity_id: entity for entity in entities}
@@ -2227,6 +2272,11 @@ def thing_elsewhere(text: str, entities: Sequence[Entity]) -> list[Action] | Non
     ]
     if not found or any(in_place(entity, place) for entity in found):
         return None
+    if not any(word.startswith(EXTRA_LIGHT_HEADS) for word in text.split()):
+        # «Телевизор» — это телевизор, а не «Подсветка телевизора».
+        devices = [entity for entity in found if not (entity.domain == "light" and names_extra_light(entity))]
+        if devices:
+            found = devices
     if len(found) == 1:
         target = found[0]
         arguments: dict[str, Any] = {"entity_id": target.entity_id, "service": service}

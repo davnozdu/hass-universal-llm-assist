@@ -176,6 +176,8 @@ class Corpus:
             self.add(text, "two_rooms", "do", calls=self.lights(a.main + b.main, service))
         # Комнаты, которой нет.
         for loc in MISSING_ROOMS:
+            if any(loc in r.loc for r in self.house.rooms):
+                continue
             for verb in ("включи", "выключи", "погаси"):
                 self.add(f"{verb} свет {loc}", "missing_room", "skip")
         for room_loc in ("в детской", "на балконе", "в кабинете", "в коридоре", "в прихожей"):
