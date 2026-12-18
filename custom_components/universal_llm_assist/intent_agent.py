@@ -36,6 +36,9 @@ from .confirm import (
     is_affirmation,
     is_negation,
     is_negation_start,
+    entity_ids_of,
+    is_related,
+    phrase_stems,
     rollback_calls,
     snapshot_states,
 )
@@ -57,6 +60,7 @@ from .fast_path import (
     pick_fallback,
     drop_switch_on_question,
     steer_light,
+    unit_lights,
     has_action_verb,
     has_signal,
     match as fast_match,
@@ -199,8 +203,12 @@ class LocalIntentHandler:
         settings: IntentSettings | None = None,
         learned: Any = None,
         on_learned: Any = None,
+        history: Any = None,
     ) -> None:
         self.hass = hass
+        self._history = history
+        # После «нет» помним, какие приборы были неверными: (время, приборы, основы слов фразы).
+        self._rejected: dict[str, tuple[float, set[str], set[str]]] = {}
         self._llama = llama
         self._settings = settings or IntentSettings()
         self._client = LocalModelClient(hass, self._settings)
@@ -217,6 +225,7 @@ class LocalIntentHandler:
 
     # --- ограниченная память -------------------------------------------
 
+    REJECT_TTL = 600.0
     LAST_TTL = 3600.0
     CONFIRM_LIMIT = 32
     PENDING_TTL = 90.0
@@ -241,6 +250,7 @@ class LocalIntentHandler:
             # На «нет» человеку нужно время: окно «верно?» живёт не меньше двадцати
             # секунд, даже если в настройках стоит шесть.
             (self._confirm, max(self._settings.confirm_window, 20.0), self.CONFIRM_LIMIT, 0),
+            (self._rejected, self.REJECT_TTL, self.CONFIRM_LIMIT, 0),
         ):
             for key in [key for key, value in store.items() if now - value[at] > ttl]:
                 store.pop(key, None)
@@ -282,6 +292,27 @@ class LocalIntentHandler:
     ) -> None:
         self._prune()
         self._confirm[conversation_id] = (self._now(), phrase, list(actions), list(snapshot))
+        self._log("executed", phrase=phrase, actions=[[name, arguments] for name, arguments in actions])
+
+    def _log(self, event: str, **data: Any) -> None:
+        """Записать событие в журнал для будущего обучения (в потоке, без ожидания)."""
+        if self._history is None:
+            return
+        record = {"event": event, **data}
+        self.hass.async_add_executor_job(self._history.append, record)
+
+    def _without_rejected(
+        self, conversation_id: str | None, text: str, entities: list[Entity]
+    ) -> list[Entity]:
+        """Приборы, которые человек только что отверг по «нет», в похожей фразе не предлагаем."""
+        self._prune()
+        item = self._rejected.get(conversation_id or "")
+        if item is None or not is_related(item[2], text):
+            return entities
+        kept = [entity for entity in entities if entity.entity_id not in item[1]]
+        if len(kept) != len(entities):
+            LOGGER.debug("исключаю отвергнутые приборы: %s", sorted(item[1]))
+        return kept
 
     async def _async_rollback(self, snapshot: Sequence[dict[str, Any]]) -> None:
         """Вернуть приборы в то состояние, в котором они были до команды."""
@@ -366,6 +397,7 @@ class LocalIntentHandler:
         answer = await self._async_confirm_step(user_input, entities)
         if answer is not None:
             return answer
+        entities = self._without_rejected(user_input.conversation_id, text, entities)
 
         phrase = user_input.text
         fixed = fix_room_typos(text, entities, self._settings.area_aliases)
@@ -460,6 +492,15 @@ class LocalIntentHandler:
         phrase, actions, snapshot = remembered
         if negative or is_negation(user_input.text) or is_negation_start(user_input.text):
             LOGGER.warning("откат: «%s» сделано неверно", phrase)
+            self._rejected[user_input.conversation_id or ""] = (
+                self._now(), entity_ids_of(actions), phrase_stems(phrase)
+            )
+            self._log(
+                "rejected",
+                phrase=phrase,
+                actions=[[name, arguments] for name, arguments in actions],
+                said=user_input.text,
+            )
             if self._learned is not None:
                 self._learned.unconfirm(phrase)
                 if self._on_learned is not None:
@@ -468,6 +509,8 @@ class LocalIntentHandler:
             # Повторный разбор может снова выполнить только что отменённое действие.
             return self._result(user_input, "Понял. Повторите команду другими словами.", keep=False)
         if is_affirmation(user_input.text):
+            self._rejected.pop(user_input.conversation_id or "", None)
+            self._log("confirmed", phrase=phrase, actions=[[name, arguments] for name, arguments in actions])
             if self._learned is not None:
                 status = self._learned.confirm(phrase, actions, [e.entity_id for e in entities])
                 if self._learned.dirty and self._on_learned is not None:
@@ -785,17 +828,20 @@ class LocalIntentHandler:
 
     @classmethod
     def model_system(
-        cls, phrase: str, entities: list[Entity], area_aliases: dict[str, str] | None = None
+        cls,
+        phrase: str,
+        entities: list[Entity],
+        area_aliases: dict[str, str] | None = None,
+        style: str | None = None,
     ) -> tuple[str, dict[str, str]]:
         """Промпт модели для фразы. Начало (инструменты, все зоны дома, сценарии, сцены,
         пылесос, погода) одинаково у любой фразы — llama-server берёт его из кэша."""
+        areas = sorted({e.area for e in entities if e.area})
+        if (style or model_prompt.PROMPT_STYLE) == "full" and len(entities) <= model_prompt.FULL_HOUSE_MAX:
+            # Весь дом в постоянном порядке: промпт не зависит от фразы и целиком лежит в кэше.
+            return model_prompt.build(entities, area_aliases, all_areas=areas)
         chosen = cls._select_prompt_entities(phrase, entities, area_aliases)
-        return model_prompt.build(
-            chosen,
-            area_aliases,
-            all_areas=sorted({e.area for e in entities if e.area}),
-            stable_first=True,
-        )
+        return model_prompt.build(chosen, area_aliases, all_areas=areas, stable_first=True)
 
     async def _async_model_actions(self, phrase: str, entities: list[Entity]) -> list[Action] | None:
         """Спросить локальную модель. None — она не ответила или это не команда дому."""
@@ -840,7 +886,8 @@ class LocalIntentHandler:
         if not actions:
             content = str(message.get("content") or "")
             actions = parse_calls(content)
-            if len(actions) != content.count("call:"):
+            if len(actions) != model_prompt.count_call_markers(content):
+                # Вызов недописан или испорчен: лучше облако, чем половина команды.
                 return None
             if not actions:
                 # «Не команда.» или пустой ответ: модель честно отказалась.
@@ -872,6 +919,7 @@ class LocalIntentHandler:
         # Вопрос «какая температура на кухне» модель закрывала включением трёх ламп.
         actions = drop_switch_on_question(actions, phrase)
         actions = steer_light(phrase, actions, entities)
+        actions = unit_lights(phrase, actions, entities, self._settings.area_aliases)
         LOGGER.debug(
             "после фильтра вопроса: kinds=%s verbs=%s -> %s",
             sensor_kinds(phrase),

@@ -586,10 +586,8 @@ class RoomLightTest(unittest.TestCase):
     def test_extra_lights_wait_in_reserve(self):
         actions = fast_path.match("выключи свет в зале", self.HOUSE)
         self.assertEqual(actions[0].arguments["entity_id"], "light.svet_zal")
-        self.assertEqual(
-            actions[0].arguments["fallback_ids"],
-            ["light.svet_zal_nightlight", "light.unknown_ambilight"],
-        )
+        # Ночник — запасной; ленты и подсветка в «свете комнаты» не участвуют никогда.
+        self.assertEqual(actions[0].arguments["fallback_ids"], ["light.svet_zal_nightlight"])
 
     def test_named_nightlight_goes_to_the_nightlight(self):
         actions = fast_path.match("выключи ночник на кухне", self.HOUSE)

@@ -41,6 +41,17 @@ DOMAIN_WORDS = {
     "scene": ("сцена", "сцену"),
     "sensor": ("влажн", "температур", "градус", "датчик", "co2", "углекисл", "сыро", "сухо", "сухой"),
 }
+# Любое слово, по которому фраза говорит о приборе: без него команду не учим.
+DEVICE_WORDS = tuple(
+    dict.fromkeys(
+        word
+        for words in DOMAIN_WORDS.values()
+        for word in words
+    )
+) + (
+    "увлаж", "вентил", "замок", "замк", "клапан", "кран", "пылес", "штор", "жалюз",
+    "колонк", "робот", "очист", "чайник", "розетк", "ламп", "люстр", "подсвет",
+)
 SENSOR_KINDS = {
     "humidity": ("влажн", "humid", "сыро", "сухо", "сух"),
     "temperature": ("температур", "градус", "temp"),
@@ -57,6 +68,19 @@ def looks_plausible(phrase: str, actions: Iterable[Sequence[Any]], known: Iterab
     text = phrase_key(phrase)
     # «не включай свет» трижды подряд не делает команду «включи свет».
     if re.search(r"\b(?:не|ни|нет|кроме|нельзя)\b", text):
+        return False
+    # Модель не нашла прибор и написала заглушку (light.unknown) — такое не учим.
+    # «all» без слов «весь/дом/везде» — это вся зона или весь дом, а фраза про другое.
+    for _, arguments in actions:
+        entity = str(arguments.get("entity_id") or "")
+        if "unknown" in entity:
+            return False
+        if entity == "all" and not re.search(r"\b(?:весь|все|всё|дом|везде|всём)\b", text):
+            return False
+    # Фраза без слов о приборе («цвет» вместо «свет») не дает права учить команду,
+    # если только это не сценарий или сцена.
+    scripted = any(name == "run_script" or str(arguments.get("scene_id") or "") for name, arguments in actions)
+    if not scripted and not any(word in text for word in DEVICE_WORDS):
         return False
     wanted = {
         domain
@@ -162,6 +186,18 @@ LEARNED_FILLERS = frozenset(
 )
 
 
+_SPOKEN_DIGITS = {
+    "один": "1", "одну": "1", "одна": "1", "первый": "1", "первую": "1", "первая": "1",
+    "два": "2", "две": "2", "второй": "2", "вторую": "2", "вторая": "2",
+    "три": "3", "третий": "3", "третью": "3", "третья": "3",
+}
+
+
+def _digits_for_words(key: str) -> str:
+    """«Ленту один» и «ленту 1» — одна фраза: число прописью заменяем цифрой."""
+    return " ".join(_SPOKEN_DIGITS.get(word, word) for word in key.split())
+
+
 def _content_words(key: str) -> list[str]:
     words = [w for w in key.split() if w not in LEARNED_FILLERS]
     return words or key.split()
@@ -174,7 +210,7 @@ def similarity(left: str, right: str) -> float:
     к окончаниям и ошибкам распознавания речи), игнорируя вежливые слова-паразиты.
     Противоположные глаголы и отрицания разводят фразы намеренно.
     """
-    first, second = phrase_key(left), phrase_key(right)
+    first, second = _digits_for_words(phrase_key(left)), _digits_for_words(phrase_key(right))
     if not first or not second:
         return 0.0
     if first == second:

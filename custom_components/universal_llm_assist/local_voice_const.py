@@ -77,15 +77,13 @@ MODEL_TTS = ModelFile(
     "1efe0e1c89a1e462bb19128898927e740fbf7143e6bc878824dc200ac18e2e07",
 )
 MODEL_INTENT = ModelFile(
-    # v5: приборы в промпте под номерами (model_prompt.py). Старый файл с этим
-    # форматом не работает, поэтому имя другое — старая модель остаётся на диске.
-    "functiongemma-ha-ru-v5-q8_0.gguf",
-    # Архива в models-v1 нет: если HuggingFace не ответил, берём тот же файл
-    # из релиза models-v2 на GitHub, а если и там нет — файл кладут руками.
+    # v6: дообучение v5 на реальных фразах (B). Формат промпта тот же (model_prompt.py),
+    # имя другое — v5 остаётся на диске как запасной вариант.
+    "functiongemma-ha-ru-v6-q8_0.gguf",
+    # Архива в релизе пока нет: если HuggingFace не ответил, файл кладут руками.
     "",
-    "9a72a808aac9f06467e2c87aff7e2ff71cc16e2ab1c21c60d23d93541b97b5b6",
-    "https://huggingface.co/davnozdubv/functiongemma-ha-ru/resolve/main/functiongemma-ha-ru-v5-q8_0.gguf",
-    MIRROR_URL + "functiongemma-ha-ru-v5-q8_0.gguf",
+    "7c9fb8f23121f892262b6e21053a801a0e295fb2be729ce29678e0287b066a41",
+    "https://huggingface.co/davnozdubv/functiongemma-ha-ru/resolve/main/functiongemma-ha-ru-v6-q8_0.gguf",
 )
 MODELS = (MODEL_ASR, MODEL_VAD, MODEL_TTS)
 INTENT_MODELS = (MODEL_INTENT,)

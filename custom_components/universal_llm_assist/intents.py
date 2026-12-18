@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
+from .model_prompt import compact_calls
+
 CALL_RE = re.compile(r"call:(\w+)(\{[^{}]*\})")
 ESCAPE = "<escape>"
 
@@ -309,8 +311,9 @@ def ensure_local_url(url: str) -> str:
 
 
 def parse_calls(text: str) -> list[Action]:
-    """Pull every `call:name{...}` out of the model answer, JSON or Gemma escapes."""
-    actions: list[Action] = []
+    """Every call in the model answer, in order: short `name(7,turn_on)` (model v6+)
+    and `call:name{...}` with JSON or Gemma escapes (older models, the cloud)."""
+    found: list[tuple[int, str, dict[str, Any] | None]] = list(compact_calls(text))
     for match in CALL_RE.finditer(text or ""):
         body = match.group(2)
         arguments: dict[str, Any] | None
@@ -322,9 +325,8 @@ def parse_calls(text: str) -> list[Action]:
                 arguments = _loose_dict(body)
             except ValueError:
                 arguments = None
-        if arguments:
-            actions.append(Action(match.group(1), arguments))
-    return actions
+        found.append((match.start(), match.group(1), arguments or None))
+    return [Action(name, args) for _, name, args in sorted(found, key=lambda item: item[0]) if args]
 
 
 def describe_entities(entities: Iterable[Entity]) -> str:
