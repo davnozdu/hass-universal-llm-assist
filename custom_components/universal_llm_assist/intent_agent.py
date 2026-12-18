@@ -45,6 +45,7 @@ from .fast_path import (
     TRANSPORT_HINTS,
     WHOLE_HOUSE_RE,
     canonical,
+    fix_room_typos,
     light_words_only,
     names_appliance,
     drop_mass,
@@ -354,6 +355,12 @@ class LocalIntentHandler:
             return answer
 
         phrase = user_input.text
+        fixed = fix_room_typos(text, entities, self._settings.area_aliases)
+        if fixed != text:
+            # «в зали» -> «в зал»: распознавание исказило комнату, и дальше по конвейеру
+            # идёт исправленная фраза, иначе защита неизвестной комнаты отдаст её облаку.
+            LOGGER.debug("комната исправлена: %s -> %s", text, fixed)
+            text = phrase = fixed
         # Выученное и подтверждённое (active) правило имеет высший приоритет:
         # после 3 подтверждений команда выполняется сразу и больше не спрашивает «Верно?».
         if self._learned is not None:

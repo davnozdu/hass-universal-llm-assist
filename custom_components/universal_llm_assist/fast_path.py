@@ -147,6 +147,16 @@ WAKE_WORDS = frozenset({"алиса", "алис", "джарвис", "ассис�
 # Частые ошибки распознавания речи в ключевых словах: глухая «д» на конце и
 # безударная «о» вместо «а».
 ASR_WORDS = {"свед": "свет", "погоси": "погаси", "погосить": "погаси"}
+# Начала слов, которые распознавание пишет со звонкой вместо глухой: «сведильники».
+ASR_PREFIXES = (("сведильн", "светильн"), ("подсведк", "подсветк"))
+
+
+def asr_word(word: str) -> str:
+    word = ASR_WORDS.get(word, word)
+    for wrong, right in ASR_PREFIXES:
+        if word.startswith(wrong):
+            return right + word[len(wrong):]
+    return word
 # Инфинитив и вежливое «-те» -> повелительное: шаблоны знают «включи», а люди
 # говорят «включить свет» и «выключите свет».
 VERB_FORMS = {
@@ -178,7 +188,7 @@ def canonical(text: str) -> str:
     for pattern in POLITE_PHRASES:
         text = re.sub(rf"\b{pattern}\b", " ", text)
     words = [
-        VERB_FORMS.get(ASR_WORDS.get(word, word), ASR_WORDS.get(word, word))
+        VERB_FORMS.get(asr_word(word), asr_word(word))
         for word in text.split()
         if word not in POLITE_WORDS
     ]
@@ -458,6 +468,74 @@ def room_forms(value: str) -> frozenset[str]:
 def room_word_hit(name: str, word: str) -> bool:
     """Compare Russian room names with common case endings."""
     return not room_forms(name).isdisjoint(room_forms(word))
+
+
+# Пары звуков, которые распознавание речи путает: звонкая и глухая, безударные
+# «о/а» и «е/и». «в зали» — это «в зале», «в децкой» — «в детской».
+_FOLD = str.maketrans({"д": "т", "з": "с", "б": "п", "г": "к", "в": "ф", "ж": "ш", "о": "а", "и": "е",
+                       "ё": "е", "ы": "е", "я": "а", "ю": "у"})
+
+
+def _folded(word: str) -> str:
+    return word.replace("тс", "ц").replace("дс", "ц").translate(_FOLD)
+
+
+def _one_edit(a: str, b: str) -> bool:
+    """Строки равны или отличаются одной заменой, вставкой или пропуском буквы."""
+    if a == b:
+        return True
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        return sum(x != y for x, y in zip(a, b)) == 1
+    short, long_ = (a, b) if len(a) < len(b) else (b, a)
+    return any(long_[:i] + long_[i + 1:] == short for i in range(len(long_)))
+
+
+def fix_room_typos(text: str, entities: Sequence[Entity], area_aliases: dict[str, str] | None = None) -> str:
+    """«в зали», «в каридоре», «в децкой»: комната, искажённая распознаванием речи.
+
+    Слово после предлога, которого нет среди комнат дома, заменяем комнатой, если
+    после свёртки похожих звуков от неё отличается не больше одной буквы и такая
+    комната ровно одна. Иначе оставляем как есть: пусть решают защиты и облако.
+    """
+    areas = {normalize(entity.area) for entity in entities if entity.area}
+    areas |= {normalize(alias) for alias in (area_aliases or {})}
+    names = {word for area in areas for word in area.split() if len(word) >= 3}
+    if not names:
+        return text
+    words = text.split()
+    changed = False
+    for i, word in enumerate(words):
+        if i == 0 or words[i - 1] not in ("в", "во", "на") or len(word) < 3 or word in GENERIC:
+            continue
+        if len(word) < 4 or any(room_word_hit(name, word) for name in names):
+            continue
+        # «лампа на столе»: слово из имени прибора — не опечатка в комнате.
+        if any(
+            word_hit(part, {word})
+            for entity in entities
+            for alias in aliases(entity)
+            for part in alias.split()
+            if len(part) >= 3 and not any(room_word_hit(name, part) for name in names)
+            and not any(_one_edit(_folded(part), _folded(name)) for name in names)
+        ):
+            continue
+        folded = {_folded(form) for form in room_forms(word)}
+        close = {
+            name
+            for name in names
+            if any(
+                f[0] == _folded(form)[0] and _one_edit(f, _folded(form))
+                for f in folded
+                for form in room_forms(name)
+                if min(len(f), len(form)) >= 4
+            )
+        }
+        if len(close) == 1:
+            words[i] = close.pop()
+            changed = True
+    return " ".join(words) if changed else text
 
 
 def area_hit(entity: Entity, token: str) -> bool:
@@ -1177,7 +1255,9 @@ def apply_area_aliases(text: str, aliases: dict[str, str]) -> str:
     for word in text.split():
         target = None
         for alias, area in aliases.items():
-            if word == alias or word in {alias + suffix for suffix in ("е", "у", "а", "ом", "ы", "ах")}:
+            if word == alias or word in {alias + suffix for suffix in ("е", "у", "а", "ом", "ы", "ах")} or (
+                len(word) >= 3 and room_word_hit(normalize(alias), word)
+            ):
                 target = area
                 break
         if target is None:
@@ -2343,7 +2423,7 @@ def match(
     молчит: отрицание («не включай»), «кроме кухни», время («в 7 часов», «завтра»),
     «погоди», будильник — всё это решают модель или облако.
     """
-    text = canonical(phrase)
+    text = fix_room_typos(canonical(phrase), entities, aliases)
     phrase = text
     if not text:
         return None

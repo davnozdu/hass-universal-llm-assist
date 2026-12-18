@@ -175,7 +175,7 @@ async def run_case(house: House, ents: list[Entity], case: dict, stage: int) -> 
         def model_system(phrase, items, aliases=None):
             system, handles = original_system(phrase, items, aliases)
             oracle.handles = handles
-            return system
+            return system, handles
 
         handler.model_system = model_system  # type: ignore[method-assign]
         reads: list[str] = []
@@ -192,6 +192,9 @@ async def run_case(house: House, ents: list[Entity], case: dict, stage: int) -> 
         try:
             result = await handler.async_handle(user_input)
         except Exception as err:  # noqa: BLE001
+            import traceback, os
+            if os.environ.get("EVAL_TRACE"):
+                traceback.print_exc()
             return {"outcome": "CRASH", "speech": f"{type(err).__name__}: {err}", "calls": [],
                     "reads": [], "recall": None, "model_asked": oracle.asked}
         for task in hass.tasks:
