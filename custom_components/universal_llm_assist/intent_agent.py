@@ -40,7 +40,19 @@ from .confirm import (
     snapshot_states,
 )
 from .fast_path import (
+    EVERY_WORDS,
+    FILLER,
+    GENERIC,
+    OFF_WORDS,
+    ON_WORDS,
+    explained_tokens,
+    HOUSE_PLACES,
     TRANSPORT_HINTS,
+    WHOLE_HOUSE_RE,
+    canonical,
+    fix_room_typos,
+    light_words_only,
+    names_appliance,
     drop_mass,
     pick_fallback,
     drop_switch_on_question,
@@ -99,6 +111,19 @@ def prohibited(text: str) -> bool:
         r"\bне (?:\w+ ){0,3}(?:включ|выключ|отключ|вруб|выруб|погас|гас|потуш|зажг|откр|закр|"
         r"запуск|запуст|трог|меня|переключ|став|постав|прибав|убав|делай|сделай|подним|опуск)\w*", text
     ))
+
+
+def asks_whole_house(phrase: str) -> bool:
+    """Фраза просит свет всего дома: «весь свет», «в доме», «везде», «выключи свет».
+
+    Групповой вызов без комнаты — самый широкий из возможных, поэтому его пускаем
+    только когда фраза сама об этом говорит.
+    """
+    text = canonical(phrase)
+    words = set(text.split())
+    if WHOLE_HOUSE_RE.search(text) or words & EVERY_WORDS:
+        return True
+    return light_words_only(text) and not place_words(text)
 
 
 def status_question(text: str) -> bool:
@@ -303,8 +328,18 @@ class LocalIntentHandler:
         Returns None when the local engine is not sure: the caller may then escalate
         to a cloud agent (opt-in) instead of answering «Не понял».
         """
-        text = normalize(user_input.text)
+        # Вежливые слова и инфинитив снимаем сразу: «не могла бы ты включить свет» —
+        # просьба, а не запрет, и «выключить свет в доме» — та же команда.
+        text = canonical(user_input.text)
         if prohibited(text):
+            self._prune()
+            if self._settings.confirm and user_input.conversation_id in self._confirm:
+                # «Нет, не включай» в ответ на «Верно?» — это «нет», а не новый запрет:
+                # сделанное откатываем, как после простого «нет».
+                entities = entities_of(self.hass, self._settings.filtered, set())
+                answer = await self._async_confirm_step(user_input, entities, negative=True)
+                if answer is not None:
+                    return answer
             self._pending.pop(user_input.conversation_id, None)
             self._confirm.pop(user_input.conversation_id, None)
             return self._result(user_input, "Ничего не меняю.", keep=False)
@@ -315,8 +350,12 @@ class LocalIntentHandler:
             self._confirm.pop(user_input.conversation_id, None)
             matches = await self.async_dry_run(user_input.text, entities)
             if matches and all(a.name == "get_device_status" for a in matches):
-                return await self._async_run_actions(user_input, matches, entities, user_input.text, ask=False)
-            return self._result(user_input, "Уточните, состояние какого прибора проверить?")
+                answer = await self._async_run_actions(user_input, matches, entities, user_input.text, ask=False)
+                if answer is not None:
+                    return answer
+            # Свой разбор вопрос не понял — пусть ответит облако (если включено),
+            # а не тупик «Уточните…», после которого человек остаётся ни с чем.
+            return None
         pending = self._take_pending(user_input.conversation_id)
         if pending is not None:
             answer = await self._async_answer_pending(user_input, entities, *pending)
@@ -329,6 +368,12 @@ class LocalIntentHandler:
             return answer
 
         phrase = user_input.text
+        fixed = fix_room_typos(text, entities, self._settings.area_aliases)
+        if fixed != text:
+            # «в зали» -> «в зал»: распознавание исказило комнату, и дальше по конвейеру
+            # идёт исправленная фраза, иначе защита неизвестной комнаты отдаст её облаку.
+            LOGGER.debug("комната исправлена: %s -> %s", text, fixed)
+            text = phrase = fixed
         # Выученное и подтверждённое (active) правило имеет высший приоритет:
         # после 3 подтверждений команда выполняется сразу и больше не спрашивает «Верно?».
         if self._learned is not None:
@@ -349,10 +394,14 @@ class LocalIntentHandler:
 
         normalized = apply_area_aliases(text, self._settings.area_aliases)
         if mentions_light(normalized) and light_only_phrase(normalized):
-            unknown = [word for word in place_words(normalized)
-                       if not any(names_place(e, word) for e in entities)]
+            unknown = [word for word in place_words(WHOLE_HOUSE_RE.sub(" ", normalized))
+                       if word not in HOUSE_PLACES and not any(names_place(e, word) for e in entities)]
             if unknown:
-                return self._result(user_input, "Уточните, в какой комнате изменить свет?")
+                # Комнаты с таким именем в доме нет. Модель здесь угадала бы соседнюю
+                # комнату, поэтому её не спрашиваем, но и не отвечаем тупиком: фразу
+                # получает третий этап (облако), если он включён.
+                LOGGER.debug("неизвестная комната %s: на третий этап", unknown)
+                return None
         fast = fast_match(phrase, entities, self._settings.area_aliases) if self._settings.fast else None
         LOGGER.debug(
             "шаблон: «%s» -> %s",
@@ -360,7 +409,10 @@ class LocalIntentHandler:
             [(item.name, item.arguments.get("entity_id")) for item in fast] if fast else None,
         )
         if fast and fast[0].name == "script_mismatch":
-            return self._result(user_input, "Не нашёл такой сценарий. Уточните название и комнату.")
+            # Сценария с таким названием и комнатой нет: модель тут выбрала бы соседний
+            # сценарий, а облако видит весь дом — отдаём фразу ему.
+            LOGGER.debug("сценарий не найден: на третий этап")
+            return None
         if fast and fast[0].name == "clarify":
             arguments = fast[0].arguments
             ids = [str(item) for item in arguments.get("candidates") or []]
@@ -378,9 +430,12 @@ class LocalIntentHandler:
 
         if fast:
             LOGGER.debug("fast path: %s", phrase)
-            return await self._async_run_actions(
-                user_input, fast, entities, phrase
-            )
+            answer = await self._async_run_actions(user_input, fast, entities, phrase)
+            if answer is not None:
+                return answer
+            # Шаблон разобрал фразу в вызов, который не прошёл проверку или ничего не
+            # сделал. Это не повод отвечать «Уточните»: пусть попробует модель, а за ней облако.
+            LOGGER.debug("шаблон не сработал, дальше по конвейеру: %s", phrase)
 
         actions = await self._async_model_actions(phrase, entities)
         if not actions:
@@ -388,7 +443,7 @@ class LocalIntentHandler:
         return await self._async_run_actions(user_input, actions, entities, phrase, short=True)
 
     async def _async_confirm_step(
-        self, user_input: conversation.ConversationInput, entities: list[Entity]
+        self, user_input: conversation.ConversationInput, entities: list[Entity], negative: bool = False
     ) -> conversation.ConversationResult | None:
         """Ответ на вопрос «верно?» из прошлой реплики.
 
@@ -403,7 +458,7 @@ class LocalIntentHandler:
                 return self._result(user_input, "Сейчас нечего подтверждать.", keep=False)
             return None
         phrase, actions, snapshot = remembered
-        if is_negation(user_input.text) or is_negation_start(user_input.text):
+        if negative or is_negation(user_input.text) or is_negation_start(user_input.text):
             LOGGER.warning("откат: «%s» сделано неверно", phrase)
             if self._learned is not None:
                 self._learned.unconfirm(phrase)
@@ -444,10 +499,7 @@ class LocalIntentHandler:
                 result.append(action)
                 continue
             if (args.get("entity_id") == "all" or not args.get("entity_id") and not args.get("entity_ids")) and args.get("area") in (None, "", "дом"):
-                if domains != {"light"} or not re.search(
-                    r"\b(?:все|весь|всю|везде|во всем доме)\b|^(?:включи|выключи|погаси) (?:свет|освещение)$",
-                    normalize(phrase),
-                ):
+                if domains != {"light"} or not asks_whole_house(phrase):
                     raise ValueError("unrequested group")
             if name == "set_device_state":
                 service = args.get("service")
@@ -527,11 +579,10 @@ class LocalIntentHandler:
         ask = self._settings.confirm if ask is None else ask
         try:
             actions = self._validated(user_input.conversation_id, actions, entities, phrase)
-        except (ValueError, KeyError, TypeError, OverflowError):
-            if short:
-                # Локальная модель ошиблась в вызове — отдаём на 3-й шаг (облако).
-                return None
-            return self._result(user_input, "Уточните команду и название прибора.")
+        except (ValueError, KeyError, TypeError, OverflowError) as err:
+            # Вызов не прошёл проверку — дальше по конвейеру (модель, затем облако).
+            LOGGER.debug("вызов отклонён проверкой (%s): %s", err, phrase)
+            return None
         if approved and approved == [(a.name, a.arguments) for a in actions]:
             ask = learn = False
         ask = ask and not all(item.name in READ_ONLY_ACTIONS for item in actions)
@@ -699,6 +750,28 @@ class LocalIntentHandler:
         for val, item in scored:
             if val > 0:
                 add(item)
+        # 2б. Прибор назван одним словом своего имени: «увлажнитель» при имени
+        # «Увлажнитель спальня», «дверь» при «Входная дверь». Полного совпадения нет,
+        # но без этого прибор вытесняют комнаты и модель отвечает «Не команда.».
+        named = {
+            word
+            for word in text.split()
+            if len(word) >= 4 and word not in FILLER and word not in GENERIC and word not in places
+            and not any(word.startswith(verb) for verb in ON_WORDS + OFF_WORDS)
+        }
+        if named:
+            partial = sorted(
+                (
+                    (len(explained_tokens(item, named)), item)
+                    for item in entities
+                    if item.entity_id not in seen
+                ),
+                key=lambda pair: pair[0],
+                reverse=True,
+            )
+            for count, item in partial:
+                if count > 0:
+                    add(item)
         # 3. Сущности из упомянутой комнаты.
         for item in entities:
             if item.area and room_hit(item.area, text):
@@ -942,6 +1015,10 @@ class LocalIntentHandler:
                 selected = [item for item in selected if item.area and item.area.casefold() == area.casefold()]
         if domain:
             selected = [item for item in selected if item.domain == domain]
+            if domain == "light":
+                # «Увлажнитель Зал» отдан в HA как light, но это техника: «выключи
+                # весь свет» его не трогает.
+                selected = [item for item in selected if not names_appliance(item)]
         elif area:
             selected = [
                 item
@@ -1022,6 +1099,9 @@ class LocalIntentHandler:
             "lock": "Запер",
             "unlock": "Отпер",
         }.get(service, "Готово")
+        if arguments.get("found_in"):
+            # Прибора нет в названной комнате, а в доме он один: сказать, где он.
+            return f"{verb}: {', '.join(names)} (это в комнате {arguments['found_in']})."
         return f"{verb}: {', '.join(names)}."
 
     async def _brightness(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> str:

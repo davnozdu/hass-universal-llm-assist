@@ -32,7 +32,6 @@ class GuardTests(unittest.TestCase):
             "включи свет в зале завтра в семь утра",
             "включи свет в зале в 7 часов",
             "выключи свет в зале и поставь будильник",
-            "выключи весь свет в спальне",
             "выключи весь свет кроме кухни",
             "погоди выключи свет в зале",
         ):
@@ -45,6 +44,10 @@ class GuardTests(unittest.TestCase):
         actions = fast_path.match("выключи свет в зале через пять минут", ENTITIES)
         self.assertEqual(actions[0].arguments["delay_min"], 5)
         self.assertIsNotNone(fast_path.match("выключи весь свет в доме", ENTITIES))
+        # «Весь свет в спальне» — обычная команда (так её приводит и справка Алисы):
+        # это все светильники одной комнаты, а не повод молчать.
+        actions = fast_path.match("выключи весь свет в спальне", ENTITIES)
+        self.assertEqual(actions[0].arguments, {"entity_id": "light.svet_spalnia", "service": "turn_off"})
 
     def test_compound_numbers(self):
         self.assertEqual(fast_path.number_from("двадцать пять процентов"), 25)

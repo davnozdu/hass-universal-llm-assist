@@ -64,8 +64,9 @@ def state(target, service="turn_on"):
     agent.Action("set_brightness", {"entity_id": "light.bedroom", "value": "nan"}),
 ])
 async def test_invalid_batch_never_starts(handler, bad):
+    """Ни одного вызова, и фраза уходит дальше по конвейеру, а не в тупик «Уточните»."""
     q = request("Включи свет в спальне")
-    assert await handler._async_run_actions(q, [state("light.bedroom"), bad], ROOM, q.text)
+    assert await handler._async_run_actions(q, [state("light.bedroom"), bad], ROOM, q.text) is None
     handler.hass.services.async_call.assert_not_called()
 
 
@@ -234,7 +235,9 @@ async def test_unknown_room_cannot_turn_off_living_room(handler):
     handler._settings.area_aliases["зал"] = "Гостиная"
     with patch.object(agent, "entities_of", return_value=[lamp]):
         result = await handler.async_handle(request("Выключи свет в гостинице"))
-        assert "Уточните" in result.response.speech["plain"]["speech"]
+        # Такой комнаты нет: модель не спрашиваем (угадала бы соседнюю), но и тупиком
+        # не отвечаем — None отдаёт фразу третьему этапу.
+        assert result is None
         handler.hass.services.async_call.assert_not_called()
         handler._async_model_actions.assert_not_called()
         assert agent.fast_match("Выключи свет в гостиной", [lamp])[0].arguments["entity_id"] == lamp.entity_id

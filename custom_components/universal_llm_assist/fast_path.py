@@ -37,6 +37,9 @@ TRANSLIT = {
     "tualete": "туалет",
     "svet": "свет",
     "televizor": "телевизор",
+    "tv": "телевизор",
+    "tele": "телевизор",
+    "televisor": "телевизор",
     "pristavka": "приставка",
     "rozetka": "розетка",
     "fountain": "фонтан",
@@ -117,6 +120,83 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+# Вежливые и разговорные слова, которые ничего не говорят о команде. Люди говорят
+# голосовому помощнику «слушай, выключи пожалуйста свет в зале» и «можешь включить
+# свет?», а шаблоны ниже ждут голого «выключи свет в зале». Снимаем их до разбора.
+POLITE_PHRASES = (
+    r"не (?:мог|могла|могли|можешь|сможешь) (?:бы |ли )?(?:ты |вы )?",
+    r"(?:мог|могла|могли) бы (?:ты |вы )?",
+    r"будь(?:те)? (?:добр|добра|добры|любезен|любезна|другом)",
+    r"если (?:тебе )?не сложно",
+    r"будь так добр",
+)
+POLITE_WORDS = frozenset(
+    {
+        "теперь", "вот", "эй", "слушай", "слушайте", "окей", "ок", "ладно", "давай", "давайте", "пожалуйста",
+        "плиз", "пжлст", "пж", "быстро", "быстренько", "срочно", "сейчас", "щас", "ну", "ка",
+        "можешь", "можете", "сможешь", "сможете", "можно", "ты", "вы", "мне", "нам", "привет",
+        "спасибо", "уже", "короче", "ээ", "эм", "плз", "немедленно", "живо",
+    }
+)
+# Слова, которыми начинают фразу, но которые в середине могут значить другое:
+# «так» в «сделай так, чтобы…» оставляем.
+LEADING_WORDS = frozenset({"так", "итак", "а", "и"})
+# Имя помощника в начале фразы: люди по привычке говорят «Алиса, выключи свет»,
+# даже когда помощник уже слушает. «Гугл» не снимаем: так в доме зовут колонку.
+WAKE_WORDS = frozenset({"алиса", "алис", "джарвис", "ассистент", "маруся", "помощник"})
+# Частые ошибки распознавания речи в ключевых словах: глухая «д» на конце и
+# безударная «о» вместо «а».
+ASR_WORDS = {"свед": "свет", "погоси": "погаси", "погосить": "погаси"}
+# Начала слов, которые распознавание пишет со звонкой вместо глухой: «сведильники».
+ASR_PREFIXES = (("сведильн", "светильн"), ("подсведк", "подсветк"))
+
+
+def asr_word(word: str) -> str:
+    word = ASR_WORDS.get(word, word)
+    for wrong, right in ASR_PREFIXES:
+        if word.startswith(wrong):
+            return right + word[len(wrong):]
+    return word
+# Инфинитив и вежливое «-те» -> повелительное: шаблоны знают «включи», а люди
+# говорят «включить свет» и «выключите свет».
+VERB_FORMS = {
+    "включить": "включи", "включите": "включи", "включай": "включи", "включайте": "включи",
+    "выключить": "выключи", "выключите": "выключи", "выключай": "выключи", "выключайте": "выключи",
+    "отключить": "отключи", "отключите": "отключи", "отключай": "отключи",
+    "погасить": "погаси", "погасите": "погаси", "гаси": "погаси", "гасить": "погаси", "гасите": "погаси",
+    "потушить": "потуши", "потушите": "потуши", "туши": "потуши",
+    "вырубить": "выруби", "вырубите": "выруби", "врубить": "вруби", "врубите": "вруби",
+    "зажечь": "зажги", "зажгите": "зажги",
+    "открыть": "открой", "откройте": "открой", "закрыть": "закрой", "закройте": "закрой",
+    "запустить": "запусти", "запустите": "запусти", "остановить": "останови", "остановите": "останови",
+    "сделать": "сделай", "сделайте": "сделай", "поставить": "поставь", "поставьте": "поставь",
+    "установить": "установи", "установите": "установи", "убавить": "убавь", "убавьте": "убавь",
+    "прибавить": "прибавь", "прибавьте": "прибавь", "уменьшить": "уменьши", "уменьшите": "уменьши",
+    "увеличить": "увеличь", "увеличьте": "увеличь", "поменять": "поменяй", "поменяйте": "поменяй",
+    "изменить": "измени", "измените": "измени", "переключить": "переключи", "переключите": "переключи",
+    "активировать": "активируй", "активируйте": "активируй",
+}
+
+
+def canonical(text: str) -> str:
+    """Фраза без вежливых слов и с глаголом в повелительной форме.
+
+    Отрицание («не включай») не трогаем: его ловят защиты ниже. Снимаем только
+    вежливое «не могла бы ты», в котором «не» отрицанием не является.
+    """
+    text = normalize(text)
+    for pattern in POLITE_PHRASES:
+        text = re.sub(rf"\b{pattern}\b", " ", text)
+    words = [
+        VERB_FORMS.get(asr_word(word), asr_word(word))
+        for word in text.split()
+        if word not in POLITE_WORDS
+    ]
+    while words and (words[0] in LEADING_WORDS or words[0] in WAKE_WORDS):
+        words = words[1:]
+    return " ".join(words)
+
+
 _UNITS = {"ноль": 0, "один": 1, "одну": 1, "два": 2, "две": 2, "три": 3, "четыре": 4, "пять": 5, "шесть": 6,
           "семь": 7, "восемь": 8, "девять": 9, "десять": 10, "одиннадцать": 11, "двенадцать": 12,
           "тринадцать": 13, "четырнадцать": 14, "пятнадцать": 15, "шестнадцать": 16, "семнадцать": 17,
@@ -191,6 +271,17 @@ LIGHT_SYNONYMS = frozenset(
 
 
 
+NAME_SYNONYMS = {
+    "телевизор": ("телик", "телек", "тв", "телевизер"),
+    "бойлер": ("водонагреватель", "нагреватель воды"),
+    "водонагреватель": ("бойлер",),
+    "кондиционер": ("кондей", "кондер", "сплит", "кондишн"),
+    "шторы": ("занавески", "шторки", "гардины"),
+    "увлажнитель": ("увлажнитель воздуха",),
+    "пылесос": ("робот",),
+}
+
+
 @lru_cache(maxsize=2048)
 def aliases(entity: Entity) -> tuple[str, ...]:
     """Все слова, по которым человек может назвать это устройство."""
@@ -212,6 +303,13 @@ def aliases(entity: Entity) -> tuple[str, ...]:
             words.extend(word for word in extra if normalize(word) not in GENERIC)
     if entity.domain == "vacuum":
         words.extend(("пылесос", "робот пылесос", "уборка", "уборку"))
+    # Разговорные имена техники: «телик», «водонагреватель» вместо «бойлер».
+    # Смотрим и имя, и слова из id: «Samsung TV» становится «телевизор» через id.
+    for alias in list(words):
+        alias_words = alias.split()
+        for index, word in enumerate(alias_words):
+            for synonym in NAME_SYNONYMS.get(word, ()):
+                words.append(" ".join(alias_words[:index] + [synonym] + alias_words[index + 1:]))
     if entity.area:
         # Комната как отдельное слово + домен: «кухня light». `explains` смотрит слова
         # по отдельности, поэтому «в кухне» находится, а счёт не раздувается.
@@ -271,7 +369,8 @@ PLACE_STOP = frozenset(
     {
         "паузу", "пауза", "громкость", "громкости", "звук", "яркость", "процент", "процентов",
         "минуту", "минут", "следующий", "следующую", "предыдущий", "предыдущую", "тв", "свет",
-        "полную", "половину", "базу", "база", "зарядку", "зарядка", "станцию",
+        "полную", "половину", "базу", "база", "зарядку", "зарядка", "станцию", "максимум", "минимум",
+        "максимального", "минимального", "процентов", "процента",
     }
 )
 # Слова, которые ничего не говорят о приборе: их не требуем объяснить.
@@ -358,13 +457,85 @@ ROOM_ENDINGS = ("ами", "ями", "ого", "ому", "ой", "ей", "ую", 
 
 @lru_cache(maxsize=2048)
 def room_forms(value: str) -> frozenset[str]:
-    return frozenset({value} | {value[:-len(end)] for end in ROOM_ENDINGS
-                               if value.endswith(end) and len(value) - len(end) >= 3})
+    forms = {value} | {value[:-len(end)] for end in ROOM_ENDINGS
+                       if value.endswith(end) and len(value) - len(end) >= 3}
+    # Беглая гласная: «санузел» -> «в санузле», «уголок» -> «в уголке».
+    if len(value) >= 5 and value[-2:] in ("ел", "ок", "ек", "ец"):
+        forms.add(value[:-2] + value[-1])
+    return frozenset(forms)
 
 
 def room_word_hit(name: str, word: str) -> bool:
     """Compare Russian room names with common case endings."""
     return not room_forms(name).isdisjoint(room_forms(word))
+
+
+# Пары звуков, которые распознавание речи путает: звонкая и глухая, безударные
+# «о/а» и «е/и». «в зали» — это «в зале», «в децкой» — «в детской».
+_FOLD = str.maketrans({"д": "т", "з": "с", "б": "п", "г": "к", "в": "ф", "ж": "ш", "о": "а", "и": "е",
+                       "ё": "е", "ы": "е", "я": "а", "ю": "у"})
+
+
+def _folded(word: str) -> str:
+    return word.replace("тс", "ц").replace("дс", "ц").translate(_FOLD)
+
+
+def _one_edit(a: str, b: str) -> bool:
+    """Строки равны или отличаются одной заменой, вставкой или пропуском буквы."""
+    if a == b:
+        return True
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        return sum(x != y for x, y in zip(a, b)) == 1
+    short, long_ = (a, b) if len(a) < len(b) else (b, a)
+    return any(long_[:i] + long_[i + 1:] == short for i in range(len(long_)))
+
+
+def fix_room_typos(text: str, entities: Sequence[Entity], area_aliases: dict[str, str] | None = None) -> str:
+    """«в зали», «в каридоре», «в децкой»: комната, искажённая распознаванием речи.
+
+    Слово после предлога, которого нет среди комнат дома, заменяем комнатой, если
+    после свёртки похожих звуков от неё отличается не больше одной буквы и такая
+    комната ровно одна. Иначе оставляем как есть: пусть решают защиты и облако.
+    """
+    areas = {normalize(entity.area) for entity in entities if entity.area}
+    areas |= {normalize(alias) for alias in (area_aliases or {})}
+    names = {word for area in areas for word in area.split() if len(word) >= 3}
+    if not names:
+        return text
+    words = text.split()
+    changed = False
+    for i, word in enumerate(words):
+        if i == 0 or words[i - 1] not in ("в", "во", "на") or len(word) < 3 or word in GENERIC:
+            continue
+        if len(word) < 4 or any(room_word_hit(name, word) for name in names):
+            continue
+        # «лампа на столе»: слово из имени прибора — не опечатка в комнате.
+        if any(
+            word_hit(part, {word})
+            for entity in entities
+            for alias in aliases(entity)
+            for part in alias.split()
+            if len(part) >= 3 and not any(room_word_hit(name, part) for name in names)
+            and not any(_one_edit(_folded(part), _folded(name)) for name in names)
+        ):
+            continue
+        folded = {_folded(form) for form in room_forms(word)}
+        close = {
+            name
+            for name in names
+            if any(
+                f[0] == _folded(form)[0] and _one_edit(f, _folded(form))
+                for f in folded
+                for form in room_forms(name)
+                if min(len(f), len(form)) >= 4
+            )
+        }
+        if len(close) == 1:
+            words[i] = close.pop()
+            changed = True
+    return " ".join(words) if changed else text
 
 
 def area_hit(entity: Entity, token: str) -> bool:
@@ -593,10 +764,24 @@ def implied_places(text: str, entities: Sequence[Entity], places: Sequence[str])
     return found
 
 
+# Декоративный свет: его включают по имени («включи ночник», «подсветку»), а «свет
+# в комнате» — это люстра, торшер, бра, то есть то, чем комнату освещают.
+EXTRA_LIGHT_MARKERS = (
+    "nightlight", "ambilight", "лент", "led_ring", "гирлянд", "ночник", "подсвет", "strip", "magichome",
+)
+# Начала слов, которыми называют добавочный свет: «подсветку», «ленту», «ночник».
+EXTRA_LIGHT_HEADS = ("подсвет", "подсвед", "лент", "ночник", "амбилайт", "гирлянд", "светодиод")
+# Слова в имени, по которым видно, что прибор — светильник.
+LAMP_NAME_WORDS = (
+    "свет", "ламп", "люстр", "лент", "ночник", "подсвет", "светильник", "гирлянд", "торшер",
+    "плафон", "софит", "спот", "абажур", "прожектор", "фонар", "освещ", "иллюминац",
+)
+
+
 def names_extra_light(entity: Entity) -> bool:
     """Ночник, ambilight, лента — это свет, но не «лампа»."""
     haystack = f"{entity.entity_id} {entity.name}".lower()
-    return any(word in haystack for word in ("nightlight", "ambilight", "лент", "led_ring", "гирлянд"))
+    return any(word in haystack for word in EXTRA_LIGHT_MARKERS)
 
 
 def names_a_lamp(entity: Entity) -> bool:
@@ -606,7 +791,7 @@ def names_a_lamp(entity: Entity) -> bool:
     («Увлажнитель Зал»): «выключи свет в зале» их не трогает.
     """
     name = (entity.name or "").lower()
-    if any(word in name for word in ("свет", "ламп", "люстр", "лент", "ночник", "подсвет", "светильник", "гирлянд")):
+    if any(word in name for word in LAMP_NAME_WORDS) or "бра" in normalize(name).split():
         return True
     return any(
         word in entity.entity_id for word in ("nightlight", "ceiling", "ambilight", "strip", "magichome", "spot")
@@ -713,6 +898,11 @@ def steer_light(phrase: str, actions: list[Action], entities: Sequence[Entity]) 
     return fixed
 
 
+def is_light_word(word: str) -> bool:
+    """«лампу», «лампочку», «свет», «люстру» — слово про свет вообще, а не имя прибора."""
+    return word in LIGHT_SYNONYMS or word in GENERIC or any(word.startswith(root) for root in CORE_LIGHT_WORDS)
+
+
 def tie_candidates(
     phrase: str, entities: Sequence[Entity], domain: str | None = None
 ) -> tuple[Entity | None, list[Entity]]:
@@ -782,6 +972,30 @@ def tie_candidates(
         ]
         if explaining:
             pool = explaining
+        elif (strong := {word for word in named_device if not is_light_word(word)}) and not any(
+            explained_tokens(entity, strong) for entity in pool
+        ) and any(
+            any(part == word or (len(part) >= 4 and word.startswith(stem(part)))
+                for alias in aliases(entity) for part in alias.split() if len(part) >= 3)
+            for entity in entities
+            for word in strong
+        ):
+            # Названный прибор есть в доме, но не здесь: «включи амбилайт в спальне».
+            # Лампа спальни его не объясняет — молчим, дальше решают другие правила.
+            return None, []
+
+    # «Телевизор» без слова про свет — это телевизор, а не «Подсветка телевизора»:
+    # в имени лампы прибор стоит в родительном падеже, главное слово там — «подсветка».
+    if named_device and not wants_light(phrase) and not any(
+        word.startswith(EXTRA_LIGHT_HEADS) for word in words
+    ):
+        devices = [entity for entity in pool if entity.domain != "light"]
+        if (
+            devices
+            and len(devices) < len(pool)
+            and any(explained_tokens(entity, named_device) for entity in devices)
+        ):
+            pool = devices
 
     # «свет/лампа/люстра» без слова «ночник» — это не ночник, но только если есть выбор:
     # в комнате, где кроме ночника ничего нет, ночник и есть ответ.
@@ -805,6 +1019,16 @@ def tie_candidates(
         for word in words - set(places) - FILLER - GENERIC - set(ACTION_FORMS):
             owners = [entity for entity in entities if explains(entity, word)]
             if owners and not any(entity.domain in pool_domains for entity in owners):
+                outside.add(word)
+            elif (
+                owners
+                and not wants_light(phrase)
+                and not any(item.startswith(EXTRA_LIGHT_HEADS) for item in words)
+                and any(entity.domain not in pool_domains for entity in owners)
+                and all(names_extra_light(entity) for entity in owners if entity.domain in pool_domains)
+            ):
+                # «Телевизор» объясняют и LG TV, и «Подсветка телевизора». Без слова
+                # «подсветка» просят сам телевизор: лампу здесь не берём.
                 outside.add(word)
         if outside:
             return None, []
@@ -1031,7 +1255,9 @@ def apply_area_aliases(text: str, aliases: dict[str, str]) -> str:
     for word in text.split():
         target = None
         for alias, area in aliases.items():
-            if word == alias or word in {alias + suffix for suffix in ("е", "у", "а", "ом", "ы", "ах")}:
+            if word == alias or word in {alias + suffix for suffix in ("е", "у", "а", "ом", "ы", "ах")} or (
+                len(word) >= 3 and room_word_hit(normalize(alias), word)
+            ):
                 target = area
                 break
         if target is None:
@@ -1185,6 +1411,304 @@ def mentions_light(text: str) -> bool:
     return any(word.rstrip("аеуоыи") == "свет" for word in text.split())
 
 
+# «Весь дом»: так человек говорит, что комната не нужна. Без этого «выключи свет в
+# доме» считалось командой для комнаты «дом», которой нет, и разбор отвечал
+# «Уточните, в какой комнате» — облако фразу уже не видело.
+WHOLE_HOUSE_RE = re.compile(
+    r"\b(?:"
+    r"(?:в|во) (?:всем |всей |целом |целой |нашем |нашей |моем |моей )?(?:доме|квартире|хате)"
+    r"|(?:по|во) (?:всему|всем|всей) (?:дому|доме|квартире|хате)"
+    r"|(?:во|по) всем(?: комнатам)?|во всех(?: комнатах)?|в каждой комнате|по всей квартире"
+    r"|дома|везде|всюду|повсюду|по дому|по квартире|целиком"
+    r")\b"
+)
+# Слова места, которые не называют комнату: «в доме», «во всех комнатах».
+HOUSE_PLACES = frozenset(
+    {"доме", "дом", "дома", "квартире", "квартиру", "всем", "всей", "везде", "всех", "хате",
+     "целом", "целой", "нашем", "нашей", "моем", "моей", "каждой"}
+)
+# «Весь», «все», «всё»: просят все лампы, а не одну.
+EVERY_WORDS = frozenset({"весь", "все", "всю", "всех", "вся", "всего"})
+# Формы слов «свет», «лампа», «освещение»: фраза из них, глагола и места — это просьба
+# про свет вообще, а не про конкретный прибор.
+LIGHT_WORD_FORMS = frozenset(
+    {
+        "свет", "света", "светом", "лампа", "лампу", "лампы", "ламп", "лампочка", "лампочку",
+        "лампочки", "лампочек", "освещение", "освещения", "светильник", "светильники",
+        "светильников", "огни", "иллюминацию", "иллюминация",
+    }
+)
+SINGLE_LAMP_WORDS = frozenset({"лампа", "лампу", "лампочка", "лампочку", "светильник"})
+_LIGHT_STATUS_RE = re.compile(
+    r"\b(?:горит|горят|включен\w*|выключен\w*|ли|где|какие|какой|какая|сколько|есть)\b"
+)
+_DELAY_RE = re.compile(r"\b(?:через|спустя) ((?:\S+ ){0,2}?)(минуту|минуты|минут)\b")
+
+
+def split_delay(text: str) -> tuple[str, int | None]:
+    """«выключи свет через 15 минут» -> («выключи свет», 15)."""
+    found = _DELAY_RE.search(text)
+    if not found:
+        return text, None
+    words = found.group(1).split()
+    value, end = parse_number(words, 0) if words else (None, 0)
+    if value is None and not words and found.group(2) == "минуту":
+        value = 1
+    if value is None or end != len(words) or not 0 < value <= 24 * 60:
+        return text, None
+    rest = (text[: found.start()] + " " + text[found.end():]).split()
+    return " ".join(rest), value
+
+
+def service_of(text: str) -> str | None:
+    """Глагол фразы -> служба: «выключи» раньше «включи», потому что содержит его."""
+    if any(word in text for word in OFF_WORDS):
+        return "turn_off"
+    if any(word in text for word in TOGGLE_WORDS):
+        return "toggle"
+    if any(word in text for word in ON_WORDS):
+        return "turn_on"
+    return None
+
+
+def verb_services(text: str) -> set[str]:
+    """Службы, которые просят глаголы фразы по отдельности: «выключи … включи» — две."""
+    found: set[str] = set()
+    for word in text.split():
+        if word.startswith(("включен", "выключен", "отключен")):
+            continue  # «включён ли» — вопрос, а не просьба
+        if any(word.startswith(verb) for verb in OFF_WORDS):
+            found.add("turn_off")
+        elif any(word.startswith(verb) for verb in TOGGLE_WORDS):
+            found.add("toggle")
+        elif any(word.startswith(verb) for verb in ON_WORDS) and not word.startswith("подсвет"):
+            found.add("turn_on")
+    return found
+
+
+def light_words_only(text: str, places: Sequence[str] = ()) -> bool:
+    """Во фразе только глагол, слова про свет, «весь», место и вежливые слова."""
+    left = (
+        set(text.split())
+        - set(places)
+        - set(place_words(text))
+        - FILLER
+        - EVERY_WORDS
+        - LIGHT_WORD_FORMS
+        - set(GENERIC)
+        - set(ACTION_FORMS)
+        - {"в", "во", "на", "и", "а", "тоже", "также", "комнате", "комнатах"}
+    )
+    left = {word for word in left if not word.isdigit() and not any(verb in word for verb in ON_WORDS + OFF_WORDS)}
+    return not left
+
+
+def bare_room(text: str, entities: Sequence[Entity]) -> str | None:
+    """«включи свет гостиная», «свет кухня выключи»: комната без предлога."""
+    areas = {normalize(entity.area) for entity in entities if entity.area}
+    found = [
+        word
+        for word in text.split()
+        # «зал» короче четырёх букв, но это целая комната: короткое слово берём,
+        # только если оно и есть имя зоны.
+        if (len(word) > 3 or any(word in area.split() for area in areas))
+        and word not in LIGHT_WORD_FORMS
+        and word not in ACTION_FORMS
+        and not any(verb in word for verb in ON_WORDS + OFF_WORDS)
+        and any(room_word_hit(area, word) for area in areas)
+    ]
+    return found[0] if len(found) == 1 else None
+
+
+def room_lights(text: str, entities: Sequence[Entity], place: str) -> tuple[list[str], list[str]]:
+    """Свет комнаты под просьбу: «весь свет» — и добавочный, «лампу» — одна лампа."""
+    main, extra = all_lights_in_place(text, entities, place)
+    words = set(text.split())
+    if words & EVERY_WORDS:
+        return list(dict.fromkeys(main + extra)), []
+    if words & SINGLE_LAMP_WORDS and len(main) > 1:
+        # «Включи лампу в кабинете», где есть «Свет кабинет» и «Настольная лампа»:
+        # просят лампу. Если лампа одна — её и берём; иначе весь основной свет.
+        by_id = {entity.entity_id: entity for entity in entities}
+        named = [item for item in main if "ламп" in normalize(by_id[item].name or "")]
+        if len(named) == 1:
+            return named, extra
+    return main, extra
+
+
+def light_command(text: str, entities: Sequence[Entity]) -> list[Action] | None:
+    """Свет целиком: дом, комната или две комнаты. None — фраза не про это.
+
+    Отвечает только на фразы из глагола, слов «свет/лампы/освещение», места и
+    вежливых слов. Всё, где назван конкретный прибор, разбирают правила ниже.
+    """
+    if _LIGHT_STATUS_RE.search(text):
+        return None
+    body, delay = split_delay(text)
+    service = service_of(body)
+    if service is None or len(verb_services(body)) > 1:
+        # «Включи в ванной и выключи на кухне»: одна служба на всё — ошибка.
+        return None
+
+    def done(arguments: dict[str, Any]) -> list[Action]:
+        if delay:
+            arguments["delay_min"] = delay
+        return [Action("set_device_state", arguments)]
+
+    plain = " ".join(WHOLE_HOUSE_RE.sub(" ", body).split())
+    words = set(body.split())
+    rooms = [word for word in place_words(plain) if word not in HOUSE_PLACES]
+    # «Освещение» без комнаты — это весь дом, как и «весь свет»: так говорят о
+    # системе целиком, а не о лампе («выключи освещение»).
+    house = plain != body or (
+        bool(words & (EVERY_WORDS | {"освещение", "освещения"})) and not rooms and not bare_room(plain, entities)
+    )
+    if house:
+        if rooms or not wants_light(plain) or not light_words_only(plain):
+            return None
+        return done({"entity_id": "all", "area": "дом", "domain": "light", "service": service})
+    places = [word for word in place_words(body) if word not in HOUSE_PLACES]
+    if len(places) == 1:
+        places = places + implied_places(body, entities, places)
+    if not places:
+        bare = bare_room(body, entities)
+        places = [bare] if bare else []
+    if not places or not wants_light(body) or not light_words_only(body, places):
+        return None
+    ids: list[str] = []
+    spare: list[str] = []
+    for place in dict.fromkeys(places):
+        main, extra = room_lights(body, entities, place)
+        if not main:
+            return None
+        ids.extend(item for item in main if item not in ids)
+        spare.extend(item for item in extra if item not in spare)
+    arguments: dict[str, Any] = (
+        {"entity_id": ids[0], "service": service} if len(ids) == 1 else {"entity_ids": ids, "service": service}
+    )
+    if spare and service == "turn_off":
+        arguments["fallback_ids"] = spare
+    return done(arguments)
+
+
+# Яркость и цвет словами. «Максимум» и «наполовину» — это числа, а не места.
+BRIGHTNESS_WORDS = {
+    "максимум": 100, "максимальную": 100, "максимальная": 100, "максимальный": 100, "полную": 100,
+    "полная": 100, "минимум": 1, "минимальную": 1, "минимальная": 1, "минимальный": 1,
+    "наполовину": 50, "половину": 50, "половина": 50,
+}
+DIM_WORDS = ("тусклее", "потемнее", "темнее", "убавь", "уменьши", "приглуши", "притуши", "слабее", "поменьше")
+BRIGHT_WORDS = ("ярче", "поярче", "прибавь", "добавь", "увеличь", "посильнее", "сильнее", "побольше")
+SETTING_FORMS = frozenset(
+    {
+        "яркость", "яркости", "цвет", "цвета", "цветом", "процент", "процента", "процентов", "%",
+        "сделай", "поставь", "установи", "выставь", "измени", "поменяй", "переключи", "смени", "на", "до",
+        "в", "во", "и", "свет", "света", "свету", "включи", "оттенок", "режим",
+    }
+)
+# Цвет словами: корень -> имя цвета для set_light_color. Тёплый и холодный белый
+# считаются цветом, только когда речь о свете («сделай свет теплее»), иначе это
+# про отопление.
+COLOR_WORDS = {
+    "красн": "red", "зелен": "green", "син": "blue", "голуб": "cyan", "бирюз": "cyan",
+    "бел": "white", "желт": "yellow", "фиолет": "purple", "сиренев": "purple", "оранж": "orange",
+    "розов": "pink",
+}
+WHITE_WORDS = {
+    "теплый": "warm", "теплым": "warm", "теплее": "warm", "теплого": "warm", "теплой": "warm",
+    "холодный": "cold", "холодным": "cold", "холоднее": "cold", "холодного": "cold", "холодной": "cold",
+    "нейтральный": "neutral", "нейтральным": "neutral", "дневной": "neutral", "дневным": "neutral",
+}
+
+
+def color_of(text: str) -> tuple[str | None, set[str]]:
+    """Цвет во фразе и слова, которыми он назван."""
+    for word in text.split():
+        if word in WHITE_WORDS:
+            return WHITE_WORDS[word], {word}
+        for root, color in COLOR_WORDS.items():
+            if word.startswith(root) and len(word) <= len(root) + 4:
+                return color, {word}
+    return None, set()
+
+
+def brightness_of(text: str) -> tuple[dict[str, int] | None, set[str]]:
+    """{"value": 70} или {"step": -20} и слова, которые это сказали."""
+    words = text.split()
+    used: set[str] = set()
+    for word in words:
+        if word in BRIGHTNESS_WORDS:
+            return {"value": BRIGHTNESS_WORDS[word]}, {word}
+    number = number_from(text)
+    if number is not None:
+        used = {word for word in words if word.rstrip("%").isdigit() or word in _NUMBER_WORDS}
+    down = [word for word in words if any(word.startswith(root) for root in DIM_WORDS)]
+    up = [word for word in words if any(word.startswith(root) for root in BRIGHT_WORDS)]
+    if down:
+        return {"step": -abs(number or 20)}, used | set(down)
+    if up:
+        return {"step": abs(number or 20)}, used | set(up)
+    if number is not None and ("ярк" in text or "процент" in text or "%" in text):
+        return {"value": max(1, min(100, number))}, used
+    return None, set()
+
+
+def light_setting(text: str, entities: Sequence[Entity]) -> list[Action] | None:
+    """Яркость или цвет всего света комнаты или дома: «яркость 30 в гостиной».
+
+    Как и light_command, отвечает только когда прибор не назван: «яркость торшера»
+    разбирают правила ниже.
+    """
+    if _LIGHT_STATUS_RE.search(text):
+        return None
+    color, color_used = color_of(text)
+    if color in ("warm", "cold", "neutral") and not any(root in text for root in ("свет", "цвет", "ламп")):
+        color, color_used = None, set()
+    level, level_used = (None, set()) if color else brightness_of(text)
+    if color is None and level is None:
+        return None
+    if level is not None and not ("ярк" in text or wants_light(text) or "процент" in text or "%" in text):
+        return None
+    if color is None and level is not None and not ("ярк" in text or wants_light(text)):
+        return None
+    plain = " ".join(WHOLE_HOUSE_RE.sub(" ", text).split())
+    house = plain != text
+    places = [
+        word for word in place_words(plain)
+        if word not in HOUSE_PLACES and word not in BRIGHTNESS_WORDS and word not in color_used
+    ]
+    if not places and not house:
+        bare = bare_room(plain, entities)
+        places = [bare] if bare else []
+    left = (
+        set(plain.split()) - set(places) - color_used - level_used - SETTING_FORMS - FILLER - EVERY_WORDS
+        - LIGHT_WORD_FORMS - set(BRIGHTNESS_WORDS) - set(ACTION_FORMS)
+    )
+    left = {
+        word for word in left
+        if not word.rstrip("%").isdigit() and word not in _NUMBER_WORDS
+        and not any(word.startswith(root) for root in DIM_WORDS + BRIGHT_WORDS)
+    }
+    if left:
+        return None
+    if house or (not places and set(text.split()) & EVERY_WORDS):
+        target: dict[str, Any] = {"entity_id": "all", "area": "дом", "domain": "light"}
+    elif places:
+        ids: list[str] = []
+        for place in dict.fromkeys(places):
+            # «Яркость 30 в гостиной» не говорит «свет», но просит именно его.
+            main, _extra = room_lights(f"свет {plain}", entities, place)
+            if not main:
+                return None
+            ids.extend(item for item in main if item not in ids)
+        target = {"entity_id": ids[0]} if len(ids) == 1 else {"entity_ids": ids}
+    else:
+        return None
+    if color:
+        return [Action("set_light_color", {**target, "color": color})]
+    return [Action("set_brightness", {**target, **level})]
+
+
 def _match_unguarded(
     phrase: str,
     entities: Sequence[Entity],
@@ -1197,11 +1721,13 @@ def _match_unguarded(
         return None
     # Составная команда из двух явных действий: «выключи свет в зале и включи телевизор».
     if _allow_split:
-        parts = [
-            part.strip()
-            for part in re.split(r"\b(?:а еще|а ещё|а потом|потом|также|и)\b|,", text)
-            if part.strip()
-        ]
+        parts = inherit_verbs(
+            [
+                part.strip()
+                for part in re.split(r"\b(?:а еще|а ещё|а потом|потом|также|и|а)\b|,", text)
+                if part.strip()
+            ]
+        )
         if len(parts) >= 2 and all(
             has_action_verb(part) or any(v in part for v in SCRIPT_VERBS) for part in parts
         ):
@@ -1216,6 +1742,21 @@ def _match_unguarded(
             if ok and len(combined) >= 2:
                 return combined
     original = text
+    lit = light_command(apply_area_aliases(text, aliases or {}), entities)
+    if lit is not None:
+        return lit
+    lit = light_setting(apply_area_aliases(text, aliases or {}), entities)
+    if lit is not None:
+        return lit
+    lit = light_status(apply_area_aliases(text, aliases or {}), entities)
+    if lit is not None:
+        return lit
+    lit = device_command(apply_area_aliases(text, aliases or {}), entities)
+    if lit is not None:
+        return lit
+    lit = backlight_command(apply_area_aliases(text, aliases or {}), entities)
+    if lit is not None:
+        return lit
     direct = named_script(text, [e for e in entities if e.domain == "script"], entities, aliases or {})
     if direct:
         return direct
@@ -1310,8 +1851,10 @@ def _match_unguarded(
         if action is not None:
             return action
 
-    # Яркость: «яркость 30», «ярче», «тусклее на 20»
-    if "ярк" in text or "процент" in text or any(word in text for word in UP_WORDS + DOWN_WORDS):
+    # Яркость: «яркость 30», «ярче», «тусклее на 20». «Прибавь звук» — это не яркость.
+    if not any(word in text for word in ("звук", "громк", "громч", "тише")) and (
+        "ярк" in text or "процент" in text or any(word in text for word in UP_WORDS + DOWN_WORDS)
+    ):
         target, tied = tie_candidates(text, entities, "light")
         if target is not None and target.domain == "light":
             if any(word in text for word in DOWN_WORDS):
@@ -1357,7 +1900,7 @@ def _match_unguarded(
             "сушь",
             "углекисл",
             "co2",
-            "освещен",
+            "освещенност",
             "жарко",
             "холодно",
         )
@@ -1494,6 +2037,16 @@ def _delay_ok(text: str) -> bool:
     return True
 
 
+def without_names(text: str, entities: Sequence[Entity]) -> str:
+    """Фраза без названий сцен и сценариев: «Спокойной ночи» — имя, а не время суток."""
+    for entity in entities:
+        if entity.domain in ("scene", "script") and entity.name:
+            name = normalize(entity.name)
+            if len(name.split()) > 1 or len(name) > 4:
+                text = re.sub(rf"\b{re.escape(name)}\b", " ", text)
+    return " ".join(text.split())
+
+
 def _doubtful(text: str) -> bool:
     words = text.split()
     wordset = set(words)
@@ -1506,6 +2059,349 @@ def _doubtful(text: str) -> bool:
     if _AFTER.search(text) and not _delay_ok(text):
         return True
     return False
+
+
+# Приборы, у которых своя служба, а не «включи/выключи»: климат, шторы, замок,
+# сцены, звук, пылесос. Каждое правило отвечает, только когда прибор однозначен:
+# один такой в названной комнате или один на весь дом. Иначе None — дальше
+# решают модель и облако.
+CLIMATE_WORDS = ("кондиц", "кондей", "сплит", "климат")
+CLIMATE_MODES = (
+    ("охлажд", "cool"), ("охлад", "cool"), ("холод", "cool"), ("обогрев", "heat"), ("нагрев", "heat"),
+    ("отоплен", "heat"), ("осуш", "dry"), ("проветр", "fan_only"), ("вентиляц", "fan_only"),
+    ("автомат", "auto"), ("авто", "auto"),
+)
+SET_VERBS = ("поставь", "сделай", "установи", "выставь", "задай", "включи", "переключи", "смени", "измени")
+
+
+def climate_mode_of(text: str) -> str | None:
+    """Режим кондиционера по слову: «охлаждение», «на обогрев», «в режим осушения».
+
+    Сравниваем слова, а не подстроки: «обогреватель», «осушитель» и «холодильник» —
+    приборы, а не режимы, и «включи обогреватель» не должно трогать кондиционер.
+    """
+    for word in text.split():
+        if word.endswith(("тель", "теля", "тели", "льник", "льника")):
+            continue
+        if word in ("холод", "холодно"):
+            return "cool"
+        for root, mode in CLIMATE_MODES:
+            if root != "холод" and word.startswith(root):
+                return mode
+    return None
+COVER_WORDS = ("штор", "занавес", "жалюзи", "рольстав", "портьер", "ролет", "гардин")
+COVER_OPEN = ("открой", "раздвинь", "подними", "раскрой")
+COVER_CLOSE = ("закрой", "задерни", "задвинь", "опусти", "зашторь")
+LOCK_VERBS = ("запри", "закрой", "заблокируй")
+MUTE_WORDS = ("выключи звук", "отключи звук", "убери звук", "без звука", "заглуши", "звук выключи", "звук отключи")
+UNMUTE_WORDS = ("включи звук", "верни звук", "звук включи")
+VOLUME_WORDS = ("громкост", "звук")
+VACUUM_START = ("пропылесос", "уберись", "уберется", "убраться", "сделай уборку", "запусти уборку", "начни уборку")
+VACUUM_HOME = ("закончи уборку", "заверши уборку", "хватит убирать", "прекрати уборку", "останови уборку")
+VACUUM_PAUSE = ("на паузу", "приостанови", "пауза")
+SCENE_WORDS = ("сцен", "режим")
+SCENE_VERBS = ("включи", "активируй", "запусти", "поставь", "примени", "сделай")
+
+
+def in_place(entity: Entity, place: str) -> bool:
+    """Прибор в комнате: по названию («Кондиционер гостиная») или по зоне."""
+    if names_place(entity, place):
+        return True
+    return bool(entity.area) and room_word_hit(normalize(entity.area), place)
+
+
+def only_one(entities: Sequence[Entity], domain: str, text: str) -> Entity | None:
+    """Единственный прибор домена в названных комнатах или во всём доме."""
+    found = [entity for entity in entities if entity.domain == domain]
+    # «на охлаждение», «на паузу», «на 22» — это не места.
+    places = [
+        word
+        for word in place_words(text)
+        if word not in HOUSE_PLACES
+        and not word.isdigit()
+        and not any(root in word for root, _ in CLIMATE_MODES)
+        and word not in ("паузу", "базу", "половину", "наполовину", "градусов", "градуса")
+    ]
+    if not places:
+        bare = bare_room(text, entities)
+        places = [bare] if bare else []
+    for place in places:
+        found = [entity for entity in found if in_place(entity, place)]
+    return found[0] if len(found) == 1 else None
+
+
+def _temperature(text: str) -> int | None:
+    """Число 16-30 из фразы про температуру или кондиционер."""
+    value = number_from(text)
+    if value is None:
+        match = re.search(r"\b(\d{2})\b", text)
+        value = int(match.group(1)) if match else None
+    return value if value is not None and 16 <= value <= 30 else None
+
+
+def device_command(text: str, entities: Sequence[Entity]) -> list[Action] | None:
+    """Климат, шторы, замок, сцены, звук и пылесос — фразы, у которых своя служба."""
+    words = text.split()
+    negated = set(words) & (NEGATION_WORDS - {"без"})
+    if negated:
+        return None
+    verb = any(word.startswith(SET_VERBS) for word in words)
+
+    # Климат: «поставь кондиционер в спальне на 22», «сделай 20 градусов в зале»,
+    # «включи охлаждение в гостиной». Вопрос («какая температура») сюда не попадает:
+    # без глагола установки правило молчит.
+    climate_named = any(root in text for root in CLIMATE_WORDS)
+    if verb and (climate_named or "градус" in text or "температур" in text):
+        mode = climate_mode_of(text)
+        degrees = _temperature(text)
+        if mode is not None and degrees is None and (climate_named or "режим" in text or words[0] in ("включи",)):
+            target = only_one(entities, "climate", text)
+            if target is not None:
+                return [Action("set_mode", {"entity_id": target.entity_id, "mode": mode})]
+            return None
+        if degrees is not None and mode is None:
+            target = only_one(entities, "climate", text)
+            if target is not None:
+                return [Action("set_device_value", {"entity_id": target.entity_id, "value": degrees})]
+            return None
+    elif any(word.startswith(("включи", "выключи")) for word in words) and not climate_named:
+        mode = climate_mode_of(text)
+        if mode in ("cool", "heat", "dry") and any(word.startswith(("охлажд", "обогрев", "осуш")) for word in words):
+            target = only_one(entities, "climate", text)
+            if target is not None:
+                return [Action("set_mode", {"entity_id": target.entity_id, "mode": mode})]
+
+    # Шторы: открыть, закрыть, наполовину.
+    gate = any(word.startswith("ворот") for word in words)
+    if any(root in text for root in COVER_WORDS) or gate:
+        target = only_one(entities, "cover", text)
+        if target is None:
+            # Штор и ворот в доме несколько: берём тот, чьё имя называет то же слово.
+            roots = [root for root in COVER_WORDS + ("ворот",) if root in text]
+            same = [
+                entity
+                for entity in entities
+                if entity.domain == "cover"
+                and any(root in normalize(f"{entity.name or ''} {' '.join(aliases(entity))}") for root in roots)
+            ]
+            target = only_one(same, "cover", text)
+        if target is None:
+            return None
+        if gate and not any(word.startswith(COVER_CLOSE) for word in words):
+            # Ворота голосом только закрываем, как и замок: открыть — решает человек.
+            return None
+        if any(word in text for word in ("наполовину", "половину", "на половину")):
+            return [Action("set_device_value", {"entity_id": target.entity_id, "value": 50})]
+        if any(word.startswith(COVER_OPEN) for word in words):
+            return [Action("set_device_state", {"entity_id": target.entity_id, "service": "open"})]
+        if any(word.startswith(COVER_CLOSE) for word in words):
+            return [Action("set_device_state", {"entity_id": target.entity_id, "service": "close"})]
+        return None
+
+    # Замок: только запереть. Открыть дверь голосом без подтверждения нельзя —
+    # такую фразу решает облако, где есть переспрос.
+    if ("двер" in text or "замок" in text) and any(word.startswith(LOCK_VERBS) for word in words):
+        if not any(word.startswith(("откр", "отопр")) for word in words):
+            target = only_one(entities, "lock", text)
+            if target is not None:
+                return [Action("set_device_state", {"entity_id": target.entity_id, "service": "lock"})]
+        return None
+
+    # Звук: «выключи звук на телевизоре», «громкость телевизора 30».
+    players = [entity for entity in entities if entity.domain == "media_player"]
+    if players:
+        action = (
+            "mute" if any(phrase in text for phrase in MUTE_WORDS)
+            else "unmute" if any(phrase in text for phrase in UNMUTE_WORDS)
+            else None
+        )
+        volume = None
+        if action is None and any(root in text for root in VOLUME_WORDS):
+            volume = number_from(text)
+        if action is not None or volume is not None:
+            target, tied = tie_candidates(text, entities, "media_player")
+            if target is None or target.domain != "media_player":
+                target = players[0] if len(players) == 1 else None
+            if target is None:
+                return None
+            if action is not None:
+                return [Action("media_control", {"entity_id": target.entity_id, "action": action})]
+            if volume is not None and 0 <= volume <= 100:
+                return [Action("set_device_value", {"entity_id": target.entity_id, "value": volume})]
+            return None
+
+        # «Громче», «пауза», «следующий» без имени: если плеер в доме один — он.
+        if len(players) == 1:
+            for media_action, phrases in MEDIA_ACTIONS.items():
+                hit = max((phrase for phrase in phrases if phrase in text), key=len, default=None)
+                if hit is None:
+                    continue
+                leftover = set(words) - set(hit.split()) - FILLER - {"сделай", "поставь", "на", "трек", "песню"}
+                if not leftover:
+                    return [Action("media_control", {"entity_id": players[0].entity_id, "action": media_action})]
+                break
+
+    # Пылесос: «пропылесось», «закончи уборку», «поставь пылесос на паузу».
+    if "пылесос" in text or "уборк" in text or "убер" in text or "убрат" in text:
+        cleaner = only_one(entities, "vacuum", "")
+        if cleaner is not None:
+            if any(phrase in text for phrase in VACUUM_HOME):
+                return [Action("set_device_state", {"entity_id": cleaner.entity_id, "service": "return_to_base"})]
+            if "пылесос" in text and any(phrase in text for phrase in VACUUM_PAUSE):
+                return [Action("set_device_state", {"entity_id": cleaner.entity_id, "service": "pause"})]
+            if any(phrase in text for phrase in VACUUM_START):
+                return [Action("set_device_state", {"entity_id": cleaner.entity_id, "service": "start"})]
+
+    # Сцены: «включи сцену кино», «активируй режим кино». Название сцены должно
+    # совпасть целиком: «режим» сам по себе ничего не выбирает.
+    if any(root in text for root in SCENE_WORDS) and any(word.startswith(SCENE_VERBS) for word in words):
+        scenes = [entity for entity in entities if entity.domain == "scene"]
+        hits = [entity for entity in scenes if entity.name and normalize(entity.name) in text]
+        if len(hits) == 1:
+            return [Action("activate_scene", {"scene_id": hits[0].entity_id})]
+    return None
+
+
+def light_status(text: str, entities: Sequence[Entity]) -> list[Action] | None:
+    """Вопросы про свет: «горит ли свет в зале», «где забыли выключить свет»."""
+    words = text.split()
+    if not words or not mentions_light(text):
+        return None
+    places = [word for word in place_words(text) if word not in HOUSE_PLACES]
+    if words[0] == "где" and not places:
+        return [Action("get_device_status", {"area": "дом", "domain": "light", "state": "on"})]
+    asks = "ли" in words or any(word.startswith(("горит", "горят", "включен", "выключен")) for word in words)
+    if not asks or len(places) != 1 or verb_services(text):
+        return None
+    main, _ = all_lights_in_place(f"свет в {places[0]}", entities, places[0])
+    if not main:
+        return None
+    arguments = {"entity_id": main[0]} if len(main) == 1 else {"entity_ids": main}
+    return [Action("get_device_status", arguments)]
+
+
+def backlight_command(text: str, entities: Sequence[Entity]) -> list[Action] | None:
+    """«Включи подсветку в гостиной»: добавочный свет комнаты, если он там один."""
+    if "подсветк" not in text or mentions_light(text):
+        return None
+    service = service_of(text)
+    if service is None:
+        return None
+    places = [word for word in place_words(text) if word not in HOUSE_PLACES]
+    if len(places) != 1:
+        return None
+    named = [
+        entity for entity in entities
+        if entity.domain == "light" and "подсветк" in normalize(entity.name or "") and in_place(entity, places[0])
+    ]
+    if len(named) == 1:
+        return [Action("set_device_state", {"entity_id": named[0].entity_id, "service": service})]
+    if named:
+        return None  # таких несколько — пусть решают обычные правила или модель
+    _, extra = all_lights_in_place(f"свет в {places[0]}", entities, places[0])
+    # Подсветка — это лента или Ambilight; ночник так не называют.
+    by_id = {entity.entity_id: entity for entity in entities}
+    extra = [
+        item for item in extra
+        if any(mark in item or mark in normalize(by_id[item].name or "")
+               for mark in ("лент", "strip", "ambilight", "амбилайт", "подсвет", "led"))
+    ]
+    if len(extra) != 1:
+        return None
+    return [Action("set_device_state", {"entity_id": extra[0], "service": service})]
+
+
+# Прибор, которого нет в названной комнате. Человек ошибся комнатой или назвал
+# её по привычке («телевизор в спальне», а он в гостиной). Если такой прибор в доме
+# один, вероятность, что просили именно его, высокая, а действие обратимо: делаем
+# и говорим, где он стоит. Если таких несколько — переспрашиваем: угадать одного
+# из двух-трёх выйдет хуже, чем задать вопрос. Замки, шторы и ворота так не
+# трогаем никогда: там ошибка дороже вопроса.
+ELSEWHERE_DOMAINS = frozenset({"light", "switch", "fan", "humidifier", "media_player", "climate"})
+
+
+def thing_elsewhere(text: str, entities: Sequence[Entity]) -> list[Action] | None:
+    service = service_of(text)
+    if service is None or len(verb_services(text)) > 1:
+        return None
+    places = [word for word in place_words(text) if word not in HOUSE_PLACES]
+    if len(places) != 1:
+        return None
+    place = places[0]
+    if not any(area_hit(entity, place) or names_place(entity, place) for entity in entities):
+        return None  # такой комнаты в доме нет: это решает защита неизвестной комнаты
+    if mentions_light(text) and light_words_only(text, places):
+        return None
+    named = {
+        word
+        for word in set(text.split()) - set(place_words(text)) - FILLER - GENERIC - set(PLACE_PREPOSITIONS)
+        if (word.startswith("подсвет") or not any(word.startswith(verb) for verb in ON_WORDS + OFF_WORDS + TOGGLE_WORDS))
+        and len(word) >= 3
+    }
+    named = {word for word in named if not is_light_word(word)}
+    if not named:
+        return None
+    found = [
+        entity
+        for entity in entities
+        if entity.domain in ELSEWHERE_DOMAINS
+        and all(
+            any(word_hit(part, {word}) for alias in aliases(entity) for part in alias.split() if len(part) >= 3)
+            for word in named
+        )
+    ]
+    if not found or any(in_place(entity, place) for entity in found):
+        return None
+    if not any(word.startswith(EXTRA_LIGHT_HEADS) for word in text.split()):
+        # «Телевизор» — это телевизор, а не «Подсветка телевизора».
+        devices = [entity for entity in found if not (entity.domain == "light" and names_extra_light(entity))]
+        if devices:
+            found = devices
+    if len(found) == 1:
+        target = found[0]
+        arguments: dict[str, Any] = {"entity_id": target.entity_id, "service": service}
+        if target.area:
+            arguments["found_in"] = target.area
+        return [Action("set_device_state", arguments)]
+    if len(found) <= 3:
+        return [_clarify(found, "set_device_state", {"service": service})]
+    return None
+
+
+def _verb_word(part: str) -> str | None:
+    """Первое слово-глагол части: его и передаём следующей части без глагола."""
+    for word in part.split():
+        if any(word.startswith(verb) for verb in ON_WORDS + OFF_WORDS + TOGGLE_WORDS):
+            return word
+    return None
+
+
+def inherit_verbs(parts: list[str]) -> list[str]:
+    """Достроить части составной команды тем, что человек опустил.
+
+    «Выключи свет в зале и телевизор» — у второй части нет глагола, он тот же.
+    «Выключи свет в зале а на кухне включи» — у второй нет слова «свет», оно то же.
+    Часть из одного места («и в ванной») не трогаем: это две комнаты одной просьбы,
+    их разбирает правило про комнаты. Если место названо только в последней части
+    («включи свет и телевизор в зале»), оно относится ко всем — такую фразу
+    не делим вовсе.
+    """
+    if len(parts) < 2 or not has_action_verb(parts[0]):
+        return parts
+    fixed = [parts[0]]
+    for part in parts[1:]:
+        previous = fixed[-1]
+        if not has_action_verb(part):
+            verb = _verb_word(previous)
+            if verb is None or (light_words_only(part) and not mentions_light(part)):
+                return parts
+            if place_words(part) and not place_words(previous):
+                return parts
+            part = f"{verb} {part}"
+        elif mentions_light(previous) and not mentions_light(part) and light_words_only(part) and place_words(part):
+            part = f"{part} свет"
+        fixed.append(part)
+    return fixed
 
 
 def _chunks(text: str) -> list[str]:
@@ -1527,24 +2423,22 @@ def match(
     молчит: отрицание («не включай»), «кроме кухни», время («в 7 часов», «завтра»),
     «погоди», будильник — всё это решают модель или облако.
     """
-    text = normalize(phrase)
+    text = fix_room_typos(canonical(phrase), entities, aliases)
+    phrase = text
     if not text:
         return None
-    if _doubtful(text):
+    if _doubtful(text) and _doubtful(without_names(text, entities)):
         if set(text.split()) & (NEGATION_WORDS | DOUBT_WORDS) or _CLOCK_TIME.search(text):
             return None
         script = named_script(text, [e for e in entities if e.domain == "script"], entities, aliases or {})
         return script if script and script[0].name == "run_script" else None
-    if any(word in text for word in ALL_LIGHT) and set(place_words(text)) - {
-        "доме", "дом", "квартире", "квартиру", "всем", "всей", "везде"
-    }:
-        return None
     actions = _match_unguarded(phrase, entities, aliases, _allow_split)
+    if actions is None:
+        actions = thing_elsewhere(apply_area_aliases(text, aliases or {}), entities)
     if not actions:
         return actions
-    whole_house = {"доме", "дом", "квартире", "квартиру", "всем", "всей", "везде"}
     if any(a.arguments.get("entity_id") == "all" for a in actions):
-        if set(place_words(text)) - whole_house:
+        if set(place_words(apply_area_aliases(text, aliases or {}))) - HOUSE_PLACES:
             return None
     targets = sum(max(1, len(a.arguments.get("entity_ids") or [])) for a in actions)
     if len(_chunks(text)) > targets:

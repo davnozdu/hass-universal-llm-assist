@@ -69,6 +69,25 @@ def _direct(url_part: Path, model: ModelFile, target: Path) -> None:
     os.replace(url_part, target)
 
 
+def direct_urls(model: ModelFile) -> list[str]:
+    """Прямые адреса файла по порядку: сначала основной, потом зеркало на GitHub."""
+    return [url for url in (model.url, model.mirror) if url]
+
+
+async def _try_direct(session, hass, model: ModelFile, part: Path, target: Path) -> bool:
+    """Скачать готовый файл по прямым адресам; True, если он встал на место."""
+    for url in direct_urls(model):
+        LOGGER.info("Downloading %s", url)
+        try:
+            await _download(session, hass, url, part)
+            await hass.async_add_executor_job(_direct, part, model, target)
+            return True
+        except (aiohttp.ClientError, TimeoutError, ModelError) as err:
+            LOGGER.warning("Ссылка %s не сработала (%s), пробую следующий источник", url, err)
+            await hass.async_add_executor_job(lambda: part.unlink(missing_ok=True))
+    return False
+
+
 async def ensure_models(
     hass, session: aiohttp.ClientSession, directory: Path, models: tuple[ModelFile, ...]
 ) -> None:
@@ -79,15 +98,8 @@ async def ensure_models(
             continue
         target = directory / model.name
         part = target.with_name(target.name + ".part")
-        if model.url:
-            # Основной путь: прямой файл (HuggingFace), сверяем хэш самого файла.
-            LOGGER.info("Downloading %s", model.url)
-            try:
-                await _download(session, hass, model.url, part)
-                await hass.async_add_executor_job(_direct, part, model, target)
-                continue
-            except (aiohttp.ClientError, TimeoutError, ModelError) as err:
-                LOGGER.warning("Прямая ссылка не сработала (%s), беру архив из релиза", err)
+        if await _try_direct(session, hass, model, part, target):
+            continue
         if not model.gz_sha256:
             raise ModelError(
                 f"{model.name}: no published archive yet, put the file into {directory}"
