@@ -332,6 +332,14 @@ class LocalIntentHandler:
         # просьба, а не запрет, и «выключить свет в доме» — та же команда.
         text = canonical(user_input.text)
         if prohibited(text):
+            self._prune()
+            if self._settings.confirm and user_input.conversation_id in self._confirm:
+                # «Нет, не включай» в ответ на «Верно?» — это «нет», а не новый запрет:
+                # сделанное откатываем, как после простого «нет».
+                entities = entities_of(self.hass, self._settings.filtered, set())
+                answer = await self._async_confirm_step(user_input, entities, negative=True)
+                if answer is not None:
+                    return answer
             self._pending.pop(user_input.conversation_id, None)
             self._confirm.pop(user_input.conversation_id, None)
             return self._result(user_input, "Ничего не меняю.", keep=False)
@@ -435,7 +443,7 @@ class LocalIntentHandler:
         return await self._async_run_actions(user_input, actions, entities, phrase, short=True)
 
     async def _async_confirm_step(
-        self, user_input: conversation.ConversationInput, entities: list[Entity]
+        self, user_input: conversation.ConversationInput, entities: list[Entity], negative: bool = False
     ) -> conversation.ConversationResult | None:
         """Ответ на вопрос «верно?» из прошлой реплики.
 
@@ -450,7 +458,7 @@ class LocalIntentHandler:
                 return self._result(user_input, "Сейчас нечего подтверждать.", keep=False)
             return None
         phrase, actions, snapshot = remembered
-        if is_negation(user_input.text) or is_negation_start(user_input.text):
+        if negative or is_negation(user_input.text) or is_negation_start(user_input.text):
             LOGGER.warning("откат: «%s» сделано неверно", phrase)
             if self._learned is not None:
                 self._learned.unconfirm(phrase)
