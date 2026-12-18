@@ -69,3 +69,83 @@ class DirectDownloadTest(unittest.TestCase):
         target.write_bytes(self.payload)
         self.assertTrue(models.model_ready(pathlib.Path(self.dir.name), self.make_model(self.sha)))
         self.assertFalse(models.model_ready(pathlib.Path(self.dir.name), self.make_model("0" * 64)))
+
+
+class _Hass:
+    """Минимальная замена hass: задачи исполнителя выполняются сразу."""
+
+    async def async_add_executor_job(self, func, *args):
+        return func(*args)
+
+
+class MirrorFallbackTest(unittest.TestCase):
+    """HuggingFace не ответил — тот же файл берётся из релиза на GitHub."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.payload = b"model-bytes" * 1024
+        self.sha = hashlib.sha256(self.payload).hexdigest()
+
+    def make_model(self, mirror: str = "https://example.invalid/mirror/test.gguf"):
+        from ula_models_pkg.local_voice_const import ModelFile
+
+        return ModelFile("test.gguf", "", self.sha, "https://example.invalid/hf/test.gguf", mirror)
+
+    def run_ensure(self, model, answers):
+        import asyncio
+
+        tried = []
+
+        async def fake_download(session, hass, url, path):
+            tried.append(url)
+            body = answers.get(url)
+            if body is None:
+                raise models.ModelError("download failed (HTTP 404)")
+            path.write_bytes(body)
+
+        original = models._download
+        models._download = fake_download
+        try:
+            asyncio.run(
+                models.ensure_models(_Hass(), None, pathlib.Path(self.dir.name), (model,))
+            )
+        finally:
+            models._download = original
+        return tried
+
+    def test_order_is_main_then_mirror(self):
+        model = self.make_model()
+        self.assertEqual(
+            models.direct_urls(model),
+            ["https://example.invalid/hf/test.gguf", "https://example.invalid/mirror/test.gguf"],
+        )
+
+    def test_mirror_used_when_main_fails(self):
+        model = self.make_model()
+        tried = self.run_ensure(model, {model.mirror: self.payload})
+        self.assertEqual(tried, [model.url, model.mirror])
+        target = pathlib.Path(self.dir.name) / "test.gguf"
+        self.assertEqual(target.read_bytes(), self.payload)
+        self.assertFalse(target.with_name("test.gguf.part").exists())
+
+    def test_mirror_with_wrong_file_is_rejected(self):
+        model = self.make_model()
+        with self.assertRaises(models.ModelError):
+            self.run_ensure(model, {model.mirror: b"broken"})
+        self.assertFalse((pathlib.Path(self.dir.name) / "test.gguf").exists())
+
+    def test_main_success_skips_mirror(self):
+        model = self.make_model()
+        tried = self.run_ensure(model, {model.url: self.payload})
+        self.assertEqual(tried, [model.url])
+
+    def test_intent_model_has_github_mirror(self):
+        from ula_models_pkg.local_voice_const import MODEL_INTENT
+
+        self.assertTrue(
+            MODEL_INTENT.mirror.startswith(
+                "https://github.com/davnozdu/hass-universal-llm-assist/releases/download/models-v2/"
+            )
+        )
+        self.assertTrue(MODEL_INTENT.mirror.endswith(MODEL_INTENT.name))

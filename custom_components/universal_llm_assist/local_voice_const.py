@@ -39,6 +39,9 @@ DEFAULTS = {
 
 MODELS_DIR = "local_voice"
 RELEASE_URL = "https://github.com/davnozdu/hass-universal-llm-assist/releases/download/models-v1/"
+# Запасное место для модели намерений: тот же файл .gguf без архива, в релизе
+# models-v2 на GitHub. Сверяется тем же sha256, что и файл с HuggingFace.
+MIRROR_URL = "https://github.com/davnozdu/hass-universal-llm-assist/releases/download/models-v2/"
 
 
 @dataclass(frozen=True)
@@ -46,14 +49,16 @@ class ModelFile:
     """A model downloaded on first setup.
 
     Основной путь — прямой файл по адресу url (например, с HuggingFace), тогда
-    sha256 сверяется с самим файлом. Запасной путь — gzip из релиза (`url` пуст
-    или не ответил): архив проверяется по gz_sha256 и распаковывается.
+    sha256 сверяется с самим файлом. Если он не ответил, тот же файл берётся по
+    адресу mirror (релиз на GitHub) с той же проверкой. Последний путь — gzip из
+    релиза models-v1: архив проверяется по gz_sha256 и распаковывается.
     """
 
     name: str
     gz_sha256: str
     sha256: str
     url: str = ""
+    mirror: str = ""
 
 
 MODEL_ASR = ModelFile(
@@ -75,10 +80,12 @@ MODEL_INTENT = ModelFile(
     # v5: приборы в промпте под номерами (model_prompt.py). Старый файл с этим
     # форматом не работает, поэтому имя другое — старая модель остаётся на диске.
     "functiongemma-ha-ru-v5-q8_0.gguf",
-    # Архива в релизе пока нет: если HuggingFace не ответил, файл кладут руками.
+    # Архива в models-v1 нет: если HuggingFace не ответил, берём тот же файл
+    # из релиза models-v2 на GitHub, а если и там нет — файл кладут руками.
     "",
     "9a72a808aac9f06467e2c87aff7e2ff71cc16e2ab1c21c60d23d93541b97b5b6",
     "https://huggingface.co/davnozdubv/functiongemma-ha-ru/resolve/main/functiongemma-ha-ru-v5-q8_0.gguf",
+    MIRROR_URL + "functiongemma-ha-ru-v5-q8_0.gguf",
 )
 MODELS = (MODEL_ASR, MODEL_VAD, MODEL_TTS)
 INTENT_MODELS = (MODEL_INTENT,)

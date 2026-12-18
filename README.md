@@ -55,6 +55,8 @@ Two on-device engines for Assist pipelines, the same ones that run on XREAL One 
 
 Audio never leaves the machine. Two static executables for x86_64 and aarch64 (2 MB) ship with the integration; no Python packages are installed. The models (57 MB) are downloaded once into `config/local_voice/` from the `models-v1` release and checked by SHA-256.
 
+The intent model `functiongemma-ha-ru-v5-q8_0.gguf` is downloaded from HuggingFace. If HuggingFace does not answer, the same file is taken from the `models-v2` release on GitHub (upload the plain `.gguf` there under that exact name); both are checked by the same SHA-256. If neither has it, put the file into `config/local_voice/` by hand.
+
 1. Open this integration's **Configure** menu, choose **Local voice**, and turn on **Enable local voice**. Defaults: Russian recognition, accurate mode, voice `xenia`, speed 1, 4 CPU threads.
 2. In **Settings → Voice assistants**, open a pipeline and choose **Local Voice** as the speech-to-text engine and as the text-to-speech engine. The conversation agent stays as it is. Voice satellites using that pipeline switch over immediately.
 
