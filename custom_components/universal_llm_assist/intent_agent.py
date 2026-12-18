@@ -41,6 +41,11 @@ from .confirm import (
 )
 from .fast_path import (
     EVERY_WORDS,
+    FILLER,
+    GENERIC,
+    OFF_WORDS,
+    ON_WORDS,
+    explained_tokens,
     HOUSE_PLACES,
     TRANSPORT_HINTS,
     WHOLE_HOUSE_RE,
@@ -737,6 +742,28 @@ class LocalIntentHandler:
         for val, item in scored:
             if val > 0:
                 add(item)
+        # 2б. Прибор назван одним словом своего имени: «увлажнитель» при имени
+        # «Увлажнитель спальня», «дверь» при «Входная дверь». Полного совпадения нет,
+        # но без этого прибор вытесняют комнаты и модель отвечает «Не команда.».
+        named = {
+            word
+            for word in text.split()
+            if len(word) >= 4 and word not in FILLER and word not in GENERIC and word not in places
+            and not any(word.startswith(verb) for verb in ON_WORDS + OFF_WORDS)
+        }
+        if named:
+            partial = sorted(
+                (
+                    (len(explained_tokens(item, named)), item)
+                    for item in entities
+                    if item.entity_id not in seen
+                ),
+                key=lambda pair: pair[0],
+                reverse=True,
+            )
+            for count, item in partial:
+                if count > 0:
+                    add(item)
         # 3. Сущности из упомянутой комнаты.
         for item in entities:
             if item.area and room_hit(item.area, text):
