@@ -163,7 +163,8 @@
           "local_asr_mode": "Recognition mode",
           "local_voice": "Voice",
           "local_speed": "Speech speed",
-          "local_threads": "CPU threads"
+          "local_threads": "CPU threads",
+          "local_listen_cue": "Chime after a question"
         },
         "data_description": {
           "local_voice_enabled": "Adds Local Voice to the speech-to-text and text-to-speech choices of voice pipelines. About 57 MB of models are downloaded the first time.",
@@ -171,7 +172,8 @@
           "local_asr_mode": "Accurate weighs 4 hypotheses and is about a quarter slower. Fast keeps one.",
           "local_voice": "Voice for answers (Russian only).",
           "local_speed": "1 is normal speed.",
-          "local_threads": "CPU cores used for recognition and speech."
+          "local_threads": "CPU cores used for recognition and speech.",
+          "local_listen_cue": "After the agent asks something (\"Is that right?\", \"Please clarify\"), a short two-note chime plays at the end of the reply: the speaker is listening for your answer. Works with the Local Voice speech engine."
         }
       },
       "local_escalation": {
@@ -208,7 +210,7 @@
       },
       "local_confirm_window": {
         "title": "Сколько ждать ответа",
-        "description": "Окно, в котором «нет» считается ответом на вопрос «верно?». Через него уходит и распознавание речи, поэтому 2 секунды почти всегда промахиваются: 6 — разумный минимум для голосового конвейера.",
+        "description": "Окно, в котором «да» или «нет» считается ответом на вопрос «верно?». Отсчёт идёт с момента вопроса, поэтому окно не бывает короче 20 секунд, даже если здесь стоит меньше: озвучка вопроса и распознавание ответа съедают несколько секунд. Можно ответить сразу или позже через слово активации на той же колонке. Когда окно закрылось, сделанное остаётся как есть, команда не запоминается, а «нет» уже ничего не откатит.",
         "data": {
           "local_confirm_window": "Ожидание, с"
         }

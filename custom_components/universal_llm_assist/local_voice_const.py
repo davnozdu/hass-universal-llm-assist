@@ -9,6 +9,7 @@ CONF_DENOISE = "local_denoise"
 CONF_VOICE = "local_voice"
 CONF_SPEED = "local_speed"
 CONF_THREADS = "local_threads"
+CONF_LISTEN_CUE = "local_listen_cue"
 
 ASR_MODE_ACCURATE = "accurate"
 ASR_MODE_FAST = "fast"
@@ -35,6 +36,7 @@ DEFAULTS = {
     CONF_VOICE: "xenia",
     CONF_SPEED: 1.0,
     CONF_THREADS: 4,
+    CONF_LISTEN_CUE: True,
 }
 
 MODELS_DIR = "local_voice"
@@ -84,6 +86,7 @@ MODEL_INTENT = ModelFile(
     "",
     "7c9fb8f23121f892262b6e21053a801a0e295fb2be729ce29678e0287b066a41",
     "https://huggingface.co/davnozdubv/functiongemma-ha-ru/resolve/main/functiongemma-ha-ru-v6-q8_0.gguf",
+    MIRROR_URL + "functiongemma-ha-ru-v6-q8_0.gguf",
 )
 MODELS = (MODEL_ASR, MODEL_VAD, MODEL_TTS)
 INTENT_MODELS = (MODEL_INTENT,)

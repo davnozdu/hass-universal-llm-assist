@@ -27,6 +27,8 @@ from .const import (
 from . import local_runtime
 from .engine import EngineError
 from .local_voice import LocalVoiceRuntime
+from .listen_cue import append_cue, expects_answer
+from .local_voice_const import CONF_LISTEN_CUE
 from .local_voice_const import CONF_SPEED as CONF_LOCAL_SPEED
 from .local_voice_const import CONF_VOICE as CONF_LOCAL_VOICE
 from .local_voice_const import TTS_LANGUAGES, VOICES
@@ -104,6 +106,10 @@ class LocalVoiceTTS(TextToSpeechEntity):
             audio = await self._runtime.speak(message, options.get(ATTR_VOICE), options.get("speed"))
         except EngineError as err:
             raise HomeAssistantError(f"Local speech synthesis failed: {err}") from err
+        # После вопроса агента («…Верно?», «Уточните…?») микрофон спутника снова
+        # слушает. Короткий сигнал в конце ответа даёт понять, что можно говорить.
+        if self._runtime.settings.get(CONF_LISTEN_CUE, True) and expects_answer(message):
+            audio = append_cue(audio)
         return "wav", audio
 
 async def synthesize_fish_audio(

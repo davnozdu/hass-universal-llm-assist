@@ -31,6 +31,7 @@ from homeassistant.helpers.event import async_call_later
 from .budget import Deadline
 from .llama import LlamaError
 from . import catalog
+from .listen_cue import mark_expecting
 from .fast_path import choose as fast_choose
 from .confirm import (
     is_affirmation,
@@ -60,7 +61,6 @@ from .fast_path import (
     pick_fallback,
     drop_switch_on_question,
     steer_light,
-    unit_lights,
     has_action_verb,
     has_signal,
     match as fast_match,
@@ -754,6 +754,7 @@ class LocalIntentHandler:
         if plain:
             result.response.async_set_speech(f"{plain} Верно?")
             result.continue_conversation = True
+            mark_expecting(f"{plain} Верно?")
         LOGGER.warning("облако изменило %s приборов, жду подтверждения", len(changed))
 
     @staticmethod
@@ -919,7 +920,6 @@ class LocalIntentHandler:
         # Вопрос «какая температура на кухне» модель закрывала включением трёх ламп.
         actions = drop_switch_on_question(actions, phrase)
         actions = steer_light(phrase, actions, entities)
-        actions = unit_lights(phrase, actions, entities, self._settings.area_aliases)
         LOGGER.debug(
             "после фильтра вопроса: kinds=%s verbs=%s -> %s",
             sensor_kinds(phrase),
@@ -958,6 +958,9 @@ class LocalIntentHandler:
     ) -> conversation.ConversationResult:
         response = intent_helper.IntentResponse(language=user_input.language)
         response.async_set_speech(speech)
+        if keep:
+            # Колонка будет слушать ответ: синтез речи допишет сигнал «слушаю».
+            mark_expecting(speech)
         return conversation.ConversationResult(
             response=response,
             conversation_id=user_input.conversation_id,
@@ -1082,6 +1085,33 @@ class LocalIntentHandler:
         state = self.hass.states.get(entity_id)
         return state is not None and state.state not in ("off", "unavailable", "unknown", "")
 
+    async def _async_call_groups(
+        self, groups: Sequence[tuple[str, str, list[str], dict[str, Any]]]
+    ) -> None:
+        """Вызвать службы: по одному вызову на группу, группы — одновременно.
+
+        Один прибор передаётся строкой, как раньше; несколько — списком, и Home
+        Assistant сам опрашивает их параллельно. Ответ ждёт, пока все приборы
+        подтвердят команду (blocking), но не по очереди.
+        """
+        calls = [
+            self.hass.services.async_call(
+                domain,
+                service,
+                {ATTR_ENTITY_ID: ids[0] if len(ids) == 1 else list(ids), **payload},
+                blocking=True,
+            )
+            for domain, service, ids, payload in groups
+            if ids
+        ]
+        if len(calls) == 1:
+            await calls[0]
+        elif calls:
+            results = await asyncio.gather(*calls, return_exceptions=True)
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
+
     async def _state(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> str:
         service = arguments.get("service")
         targets = self._resolve(conversation_id, arguments, entities)
@@ -1098,32 +1128,30 @@ class LocalIntentHandler:
         domain_map = {item.entity_id: item.domain for item in entities}
 
         async def call() -> None:
+            # Один вызов на группу «домен + служба» со списком приборов: Home Assistant
+            # выполняет их одновременно. По одному прибору с ожиданием каждого «выключи
+            # весь свет» в доме на 20 светильников ждал бы 20 ответов подряд.
+            groups: dict[tuple[str, str], list[str]] = {}
             for entity_id in targets:
                 domain = domain_map.get(entity_id, entity_id.split(".", 1)[0])
                 if service in COVER_SERVICES and domain == "cover":
-                    await self.hass.services.async_call(
-                        "cover", COVER_SERVICES[service], {ATTR_ENTITY_ID: entity_id}, blocking=True
-                    )
+                    key = ("cover", COVER_SERVICES[service])
                 elif domain == "lock" and service in LOCK_SERVICES:
-                    await self.hass.services.async_call(
-                        "lock", LOCK_SERVICES[service], {ATTR_ENTITY_ID: entity_id}, blocking=True
-                    )
+                    key = ("lock", LOCK_SERVICES[service])
                 elif domain == "valve" and service in VALVE_SERVICES:
-                    await self.hass.services.async_call(
-                        "valve", VALVE_SERVICES[service], {ATTR_ENTITY_ID: entity_id}, blocking=True
-                    )
+                    key = ("valve", VALVE_SERVICES[service])
                 elif domain == "vacuum" and service in VACUUM_SERVICES:
-                    await self.hass.services.async_call(
-                        "vacuum", VACUUM_SERVICES[service], {ATTR_ENTITY_ID: entity_id}, blocking=True
-                    )
+                    key = ("vacuum", VACUUM_SERVICES[service])
                 elif domain == "button" and service in BUTTON_SERVICES:
-                    await self.hass.services.async_call(
-                        "button", BUTTON_SERVICES[service], {ATTR_ENTITY_ID: entity_id}, blocking=True
-                    )
+                    key = ("button", BUTTON_SERVICES[service])
                 elif service in SERVICES:
-                    await self.hass.services.async_call(
-                        domain, SERVICES[service], {ATTR_ENTITY_ID: entity_id}, blocking=True
-                    )
+                    key = (domain, SERVICES[service])
+                else:
+                    continue
+                groups.setdefault(key, []).append(entity_id)
+            await self._async_call_groups(
+                [(domain, name, ids, {}) for (domain, name), ids in groups.items()]
+            )
 
         if delay:
             async_call_later(
@@ -1157,6 +1185,8 @@ class LocalIntentHandler:
         if not targets:
             return "Не нашёл свет."
         percent = 0
+        # Одинаковая яркость — один вызов на всех; при шаге у каждого своя.
+        by_percent: dict[int, list[str]] = {}
         for entity_id in targets:
             state = self.hass.states.get(entity_id)
             if arguments.get("value") is not None:
@@ -1165,9 +1195,10 @@ class LocalIntentHandler:
                 current = state.attributes.get("brightness") if state else None
                 current_pct = round(current / 255 * 100) if current else None
                 percent = brightness_from_step(current_pct, float(arguments.get("step", 0)))
-            await self.hass.services.async_call(
-                "light", "turn_on", {ATTR_ENTITY_ID: entity_id, "brightness_pct": percent}, blocking=True
-            )
+            by_percent.setdefault(percent, []).append(entity_id)
+        await self._async_call_groups(
+            [("light", "turn_on", ids, {"brightness_pct": value}) for value, ids in by_percent.items()]
+        )
         self._remember_last(conversation_id, targets[0])
         return f"Яркость {percent}%."
 
@@ -1176,10 +1207,7 @@ class LocalIntentHandler:
         if not targets:
             return "Не нашёл свет."
         payload = color_kwargs(arguments["color"])
-        for entity_id in targets:
-            await self.hass.services.async_call(
-                "light", "turn_on", {ATTR_ENTITY_ID: entity_id, **payload}, blocking=True
-            )
+        await self._async_call_groups([("light", "turn_on", list(targets), payload)])
         self._remember_last(conversation_id, targets[0])
         return "Готово."
 
@@ -1276,10 +1304,7 @@ class LocalIntentHandler:
         extra = {}
         if service == "volume_mute":
             extra = {"is_volume_muted": arguments.get("action") == "mute"}
-        for entity_id in targets:
-            await self.hass.services.async_call(
-                "media_player", service, {ATTR_ENTITY_ID: entity_id, **extra}, blocking=True
-            )
+        await self._async_call_groups([("media_player", service, list(targets), extra)])
         return "Готово."
 
     async def _mode(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> str:
@@ -1287,10 +1312,7 @@ class LocalIntentHandler:
         mode = arguments.get("mode")
         if not targets or mode not in HVAC_MODES:
             return "Не понял режим."
-        for entity_id in targets:
-            await self.hass.services.async_call(
-                "climate", "set_hvac_mode", {ATTR_ENTITY_ID: entity_id, "hvac_mode": mode}, blocking=True
-            )
+        await self._async_call_groups([("climate", "set_hvac_mode", list(targets), {"hvac_mode": mode})])
         self._remember_last(conversation_id, targets[0])
         return "Готово."
 

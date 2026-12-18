@@ -32,6 +32,7 @@ from .local_voice_const import (
     ASR_MODE_FAST,
     CONF_ASR_LANGUAGE,
     CONF_ASR_MODE,
+    CONF_LISTEN_CUE,
     CONF_LOCAL_ENABLED,
     CONF_SPEED,
     CONF_THREADS,
@@ -181,6 +182,7 @@ def local_voice_schema(current: dict[str, Any]) -> vol.Schema:
             vol.Required(CONF_THREADS, default=values[CONF_THREADS]): NumberSelector(
                 NumberSelectorConfig(min=1, max=8, step=1, mode=NumberSelectorMode.BOX)
             ),
+            vol.Required(CONF_LISTEN_CUE, default=values[CONF_LISTEN_CUE]): BooleanSelector(),
         }
     )
 
@@ -195,4 +197,5 @@ def clean_local_input(user_input: dict[str, Any]) -> dict[str, Any]:
         CONF_VOICE: user_input[CONF_VOICE],
         CONF_SPEED: round(float(user_input[CONF_SPEED]), 2),
         CONF_THREADS: int(user_input[CONF_THREADS]),
+        CONF_LISTEN_CUE: bool(user_input.get(CONF_LISTEN_CUE, True)),
     }

@@ -104,6 +104,7 @@ async def test_enable_in_settings_then_speak_and_recognize(hass: HomeAssistant, 
     assert defaults["local_voice_enabled"] is False
     assert defaults["local_asr_language"] == "ru"
     assert defaults["local_asr_mode"] == "accurate"
+    assert defaults["local_listen_cue"] is True
     result = await hass.config_entries.options.async_configure(
         flow["flow_id"], {**defaults, "local_voice_enabled": True}
     )

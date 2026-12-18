@@ -41,17 +41,6 @@ DOMAIN_WORDS = {
     "scene": ("сцена", "сцену"),
     "sensor": ("влажн", "температур", "градус", "датчик", "co2", "углекисл", "сыро", "сухо", "сухой"),
 }
-# Любое слово, по которому фраза говорит о приборе: без него команду не учим.
-DEVICE_WORDS = tuple(
-    dict.fromkeys(
-        word
-        for words in DOMAIN_WORDS.values()
-        for word in words
-    )
-) + (
-    "увлаж", "вентил", "замок", "замк", "клапан", "кран", "пылес", "штор", "жалюз",
-    "колонк", "робот", "очист", "чайник", "розетк", "ламп", "люстр", "подсвет",
-)
 SENSOR_KINDS = {
     "humidity": ("влажн", "humid", "сыро", "сухо", "сух"),
     "temperature": ("температур", "градус", "temp"),
@@ -68,19 +57,6 @@ def looks_plausible(phrase: str, actions: Iterable[Sequence[Any]], known: Iterab
     text = phrase_key(phrase)
     # «не включай свет» трижды подряд не делает команду «включи свет».
     if re.search(r"\b(?:не|ни|нет|кроме|нельзя)\b", text):
-        return False
-    # Модель не нашла прибор и написала заглушку (light.unknown) — такое не учим.
-    # «all» без слов «весь/дом/везде» — это вся зона или весь дом, а фраза про другое.
-    for _, arguments in actions:
-        entity = str(arguments.get("entity_id") or "")
-        if "unknown" in entity:
-            return False
-        if entity == "all" and not re.search(r"\b(?:весь|все|всё|дом|везде|всём)\b", text):
-            return False
-    # Фраза без слов о приборе («цвет» вместо «свет») не дает права учить команду,
-    # если только это не сценарий или сцена.
-    scripted = any(name == "run_script" or str(arguments.get("scene_id") or "") for name, arguments in actions)
-    if not scripted and not any(word in text for word in DEVICE_WORDS):
         return False
     wanted = {
         domain
