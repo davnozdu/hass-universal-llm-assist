@@ -1057,6 +1057,9 @@ class LocalIntentHandler:
             "lock": "Запер",
             "unlock": "Отпер",
         }.get(service, "Готово")
+        if arguments.get("found_in"):
+            # Прибора нет в названной комнате, а в доме он один: сказать, где он.
+            return f"{verb}: {', '.join(names)} (это в комнате {arguments['found_in']})."
         return f"{verb}: {', '.join(names)}."
 
     async def _brightness(self, conversation_id: str, arguments: dict[str, Any], entities: list[Entity]) -> str:

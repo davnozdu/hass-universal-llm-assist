@@ -26,7 +26,7 @@ import json
 import random
 from pathlib import Path
 
-from .houses import HOUSES, House
+from .houses import HOUSES, House, Thing
 
 OUT = Path(__file__).resolve().parents[2] / "tests" / "corpus"
 
@@ -420,6 +420,77 @@ class Corpus:
             extra = {k: v for k, v in case.items() if k in ("calls", "model", "delay")}
             self.add(text, "asr_" + case["tag"], "do", hard=True, **extra)
 
+    # ------------------------------------------------- прибор в другой комнате
+    def elsewhere(self) -> None:
+        """«Включи телевизор в спальне», а телевизор в гостиной.
+
+        Если такой прибор в доме один — его и включаем (ответ называет комнату).
+        Если их два-три — переспросить; молча выбрать одного из них — ошибка.
+        """
+        rng = random.Random(f"elsewhere-{self.house.key}")
+        kinds = {"light": "light", "switch": "switch", "media": "media_player", "fan": "fan",
+                 "humidifier": "humidifier"}
+        things = [t for t in self.house.things if t.kind in kinds and t.room and t.acc]
+        nouns: dict[str, list[Thing]] = {}
+        for thing in things:
+            nouns.setdefault(thing.acc[0].split()[0], []).append(thing)
+        for noun, group in nouns.items():
+            if noun in ("второй", "вторую", "люстру", "лампу", "лампочку", "свет", "настольную"):
+                continue  # «люстра в детской» без люстры — это просто свет детской
+            homes = {t.room for t in group}
+            for room in self.house.rooms:
+                if room.area in homes or (noun == "подсветку" and room.extra):
+                    continue  # «подсветка» в комнате с лентой — это и есть лента
+                loc = room.loc[0]
+                for verb, service in (("включи", "turn_on"), ("выключи", "turn_off")):
+                    if rng.random() < 0.5:
+                        continue
+                    text = f"{verb} {noun} {loc}"
+                    if len(group) == 1:
+                        thing = group[0]
+                        domain = kinds[thing.kind]
+                        self.add(text, "thing_elsewhere", "do", hard=True,
+                                 calls=[[domain, service, eid, {}] for eid in thing.ids])
+                    else:
+                        self.add(text, "thing_elsewhere_many", "ask", hard=True)
+
+    # ------------------------------------------------ живая речь и имя помощника
+    def voice(self) -> None:
+        """Как говорят помощнику вживую: имя, «не могла бы ты», «если не сложно»."""
+        rng = random.Random(f"voice-{self.house.key}")
+        infinitive = {"включи": "включить", "выключи": "выключить", "погаси": "погасить",
+                      "открой": "открыть", "закрой": "закрыть", "запусти": "запустить"}
+        base = [c for c in self.cases
+                if c["expect"] == "do" and not c.get("hard") and c["text"].split()[0] in infinitive
+                and c["tag"] in ("room_light", "house_light", "thing_light", "thing_switch", "thing_media",
+                                 "room_all_light", "cover", "vacuum")]
+        wrappers = (
+            "алиса {imp} {rest}", "джарвис {imp} {rest}", "не могла бы ты {inf} {rest}",
+            "не мог бы ты {inf} {rest}", "будь другом {imp} {rest}", "{imp} {rest} если не сложно",
+            "а {imp} {rest}", "ну {imp} {rest}", "ты не могла бы {inf} {rest}",
+            "алиса будь добра {imp} {rest}",
+        )
+        for case in rng.sample(base, min(len(base), 160)):
+            imp, rest = case["text"].split(" ", 1)
+            text = rng.choice(wrappers).format(imp=imp, inf=infinitive[imp], rest=rest)
+            extra = {k: v for k, v in case.items() if k in ("calls", "model", "delay")}
+            self.add(text, "voice", "do", **extra)
+
+    # --------------------------------------- фразы из справки Алисы про свет
+    def alice(self) -> None:
+        """Формулировки из справки Яндекса: «сделай свет теплее», «свет на 30 процентов»."""
+        for room in self.house.rooms:
+            loc = room.loc[0]
+            ids = room.main
+            for text, color in ((f"сделай тёплый свет {loc}", "warm"), (f"включи холодный свет {loc}", "cold"),
+                                (f"сделай свет {loc} теплее", "warm"), (f"сделай свет {loc} холоднее", "cold")):
+                self.add(text, "alice", "do", hard=True, calls=self.lights(ids, "turn_on", {"_color": color}))
+            for value in (30, 80):
+                self.add(f"свет {loc} на {value} процентов", "alice", "do", hard=True,
+                         calls=self.lights(ids, "turn_on", {"brightness_pct": value}))
+            self.add(f"выключи весь свет {loc}", "alice", "do",
+                     calls=self.lights(tuple(dict.fromkeys(room.main + room.extra)), "turn_off"))
+
     def build(self) -> list[dict]:
         self.whole_house()
         self.room_light()
@@ -431,6 +502,9 @@ class Corpus:
         self.misc()
         self.compound()
         self.noisy()
+        self.voice()
+        self.elsewhere()
+        self.alice()
         return self.cases
 
 

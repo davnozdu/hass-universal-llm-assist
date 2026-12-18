@@ -223,6 +223,9 @@ async def run_case(house: House, ents: list[Entity], case: dict, stage: int) -> 
             outcome = "ASK" if asked else "DEAD"
     elif expect == "refuse":
         outcome = "WRONG" if got else "OK"
+    elif expect == "ask":
+        # Несколько подходящих приборов: правильный ответ — вопрос, а не выбор наугад.
+        outcome = "WRONG" if got else ("OK" if asked else "PASS" if result is None else "DEAD")
     elif expect == "skip":
         outcome = "WRONG" if got else ("OK" if result is None else "DEAD")
     else:

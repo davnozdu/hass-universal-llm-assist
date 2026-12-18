@@ -126,7 +126,7 @@ def normalize(text: str) -> str:
 POLITE_PHRASES = (
     r"не (?:мог|могла|могли|можешь|сможешь) (?:бы |ли )?(?:ты |вы )?",
     r"(?:мог|могла|могли) бы (?:ты |вы )?",
-    r"будь(?:те)? (?:добр|добра|добры|любезен|любезна)",
+    r"будь(?:те)? (?:добр|добра|добры|любезен|любезна|другом)",
     r"если (?:тебе )?не сложно",
     r"будь так добр",
 )
@@ -818,6 +818,11 @@ def steer_light(phrase: str, actions: list[Action], entities: Sequence[Entity]) 
     return fixed
 
 
+def is_light_word(word: str) -> bool:
+    """«лампу», «лампочку», «свет», «люстру» — слово про свет вообще, а не имя прибора."""
+    return word in LIGHT_SYNONYMS or word in GENERIC or any(word.startswith(root) for root in CORE_LIGHT_WORDS)
+
+
 def tie_candidates(
     phrase: str, entities: Sequence[Entity], domain: str | None = None
 ) -> tuple[Entity | None, list[Entity]]:
@@ -887,6 +892,17 @@ def tie_candidates(
         ]
         if explaining:
             pool = explaining
+        elif (strong := {word for word in named_device if not is_light_word(word)}) and not any(
+            explained_tokens(entity, strong) for entity in pool
+        ) and any(
+            any(part == word or (len(part) >= 4 and word.startswith(stem(part)))
+                for alias in aliases(entity) for part in alias.split() if len(part) >= 3)
+            for entity in entities
+            for word in strong
+        ):
+            # Названный прибор есть в доме, но не здесь: «включи амбилайт в спальне».
+            # Лампа спальни его не объясняет — молчим, дальше решают другие правила.
+            return None, []
 
     # «свет/лампа/люстра» без слова «ночник» — это не ночник, но только если есть выбор:
     # в комнате, где кроме ночника ничего нет, ночник и есть ответ.
@@ -2158,9 +2174,68 @@ def backlight_command(text: str, entities: Sequence[Entity]) -> list[Action] | N
     if named:
         return None  # прибор так и называется — его найдут обычные правила
     _, extra = all_lights_in_place(f"свет в {places[0]}", entities, places[0])
+    # Подсветка — это лента или Ambilight; ночник так не называют.
+    by_id = {entity.entity_id: entity for entity in entities}
+    extra = [
+        item for item in extra
+        if any(mark in item or mark in normalize(by_id[item].name or "")
+               for mark in ("лент", "strip", "ambilight", "амбилайт", "подсвет", "led"))
+    ]
     if len(extra) != 1:
         return None
     return [Action("set_device_state", {"entity_id": extra[0], "service": service})]
+
+
+# Прибор, которого нет в названной комнате. Человек ошибся комнатой или назвал
+# её по привычке («телевизор в спальне», а он в гостиной). Если такой прибор в доме
+# один, вероятность, что просили именно его, высокая, а действие обратимо: делаем
+# и говорим, где он стоит. Если таких несколько — переспрашиваем: угадать одного
+# из двух-трёх выйдет хуже, чем задать вопрос. Замки, шторы и ворота так не
+# трогаем никогда: там ошибка дороже вопроса.
+ELSEWHERE_DOMAINS = frozenset({"light", "switch", "fan", "humidifier", "media_player", "climate"})
+
+
+def thing_elsewhere(text: str, entities: Sequence[Entity]) -> list[Action] | None:
+    service = service_of(text)
+    if service is None or len(verb_services(text)) > 1:
+        return None
+    places = [word for word in place_words(text) if word not in HOUSE_PLACES]
+    if len(places) != 1:
+        return None
+    place = places[0]
+    if not any(area_hit(entity, place) or names_place(entity, place) for entity in entities):
+        return None  # такой комнаты в доме нет: это решает защита неизвестной комнаты
+    if mentions_light(text) and light_words_only(text, places):
+        return None
+    named = {
+        word
+        for word in set(text.split()) - set(place_words(text)) - FILLER - GENERIC - set(PLACE_PREPOSITIONS)
+        if (word.startswith("подсвет") or not any(word.startswith(verb) for verb in ON_WORDS + OFF_WORDS + TOGGLE_WORDS))
+        and len(word) >= 3
+    }
+    named = {word for word in named if not is_light_word(word)}
+    if not named:
+        return None
+    found = [
+        entity
+        for entity in entities
+        if entity.domain in ELSEWHERE_DOMAINS
+        and all(
+            any(word_hit(part, {word}) for alias in aliases(entity) for part in alias.split() if len(part) >= 3)
+            for word in named
+        )
+    ]
+    if not found or any(in_place(entity, place) for entity in found):
+        return None
+    if len(found) == 1:
+        target = found[0]
+        arguments: dict[str, Any] = {"entity_id": target.entity_id, "service": service}
+        if target.area:
+            arguments["found_in"] = target.area
+        return [Action("set_device_state", arguments)]
+    if len(found) <= 3:
+        return [_clarify(found, "set_device_state", {"service": service})]
+    return None
 
 
 def _verb_word(part: str) -> str | None:
@@ -2228,6 +2303,8 @@ def match(
         script = named_script(text, [e for e in entities if e.domain == "script"], entities, aliases or {})
         return script if script and script[0].name == "run_script" else None
     actions = _match_unguarded(phrase, entities, aliases, _allow_split)
+    if actions is None:
+        actions = thing_elsewhere(apply_area_aliases(text, aliases or {}), entities)
     if not actions:
         return actions
     if any(a.arguments.get("entity_id") == "all" for a in actions):
