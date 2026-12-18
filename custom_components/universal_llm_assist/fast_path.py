@@ -787,6 +787,102 @@ def names_extra_light(entity: Entity) -> bool:
     return any(word in haystack for word in EXTRA_LIGHT_MARKERS)
 
 
+# Категории добавочного света. Лента/подсветка и ночник — разные вещи, и слово
+# категории главнее слова «все»: «все ленты» — это ленты комнаты, а не весь свет.
+STRIP_WORDS = ("лент", "ambilight", "backlight", "light_bars", "light bars", "подсвет", "strip", "гирлянд", "led_ring")
+NIGHT_WORDS = ("nightlight", "ночник")
+# Слова фразы: «лента», «подсветка» — это ленты и подсветка, а не потолочная лампа.
+STRIP_PHRASE_WORDS = frozenset(
+    {"лента", "ленту", "ленты", "ленте", "подсветка", "подсветку", "подсветки", "амбилайт", "ambilight"}
+)
+# Множественное число: «включи ленты в спальне» — все ленты комнаты, а не одна.
+STRIP_PLURAL_WORDS = frozenset({"ленты", "подсветки"})
+NIGHT_PHRASE_WORDS = frozenset({"ночник", "ночники"})
+# «Все лампы» — обычные лампы комнаты, без ночника и лент.
+LAMP_PLURAL_WORDS = frozenset({"лампы", "лампочки", "светильники", "люстры"})
+SPOKEN_NUMBERS = {
+    "один": 1, "одну": 1, "одна": 1, "первый": 1, "первую": 1, "первая": 1, "первое": 1,
+    "два": 2, "две": 2, "второй": 2, "вторую": 2, "вторая": 2, "второе": 2,
+    "три": 3, "третий": 3, "третью": 3, "третья": 3, "третье": 3,
+    "четыре": 4, "четвертый": 4, "четвертую": 4, "четвертая": 4,
+}
+
+
+def names_strip(entity: Entity) -> bool:
+    """Лента или подсветка: горит сбоку, за телевизором, по периметру — не потолочная лампа."""
+    haystack = f"{entity.entity_id} {entity.name}".lower()
+    return any(word in haystack for word in STRIP_WORDS)
+
+
+def names_night(entity: Entity) -> bool:
+    haystack = f"{entity.entity_id} {entity.name}".lower()
+    return any(word in haystack for word in NIGHT_WORDS)
+
+
+# Какое слово фразы какие ленты называет: «лента» — это ленты и амбилайт, но не
+# «подсветка рабочей зоны»; «подсветка» — только подсветка (она же backlight).
+STRIP_WORD_ROOTS = (
+    (("лент",), ("лент", "strip", "backlight", "light_bars", "light bars", "гирлянд", "ambilight", "амбилайт")),
+    (("подсвет",), ("подсвет", "backlight")),
+    (("амбилайт", "ambilight"), ("ambilight", "амбилайт")),
+)
+
+
+def _strips_by_word(strips: Sequence[Entity], words: set[str]) -> list[Entity]:
+    """Ленты комнаты, названные тем словом, которое сказал человек."""
+    roots: set[str] = set()
+    for prefixes, names in STRIP_WORD_ROOTS:
+        if any(word.startswith(prefix) for word in words for prefix in prefixes):
+            roots.update(names)
+    if not roots:
+        return list(strips)
+    return [
+        entity
+        for entity in strips
+        if any(root in f"{entity.entity_id} {entity.name}".lower() for root in roots)
+    ]
+
+
+def spoken_number(text: str) -> int | None:
+    """Номер из фразы: «1», «один», «первую» — только 1–9, иначе None."""
+    for word in normalize(text).split():
+        if word.isdigit() and 1 <= int(word) <= 9:
+            return int(word)
+        if word in SPOKEN_NUMBERS:
+            return SPOKEN_NUMBERS[word]
+    return None
+
+
+def _number_and_base(entity: Entity) -> tuple[int | None, str]:
+    """Номер в названии («Lenta1 Light», «Свет зал 2») и название без номера."""
+    name = normalize(entity.name or "")
+    groups = re.findall(r"\d+", name)
+    if len(groups) == 1 and len(groups[0]) <= 2:
+        return int(groups[0]), re.sub(r"\s+", " ", re.sub(r"\d+", " ", name)).strip()
+    tail = re.search(r"_(\d)$", entity.entity_id)
+    if tail:
+        return int(tail.group(1)), name
+    return None, name
+
+
+def numbered_exact(pool: Sequence[Entity], number: int) -> list[Entity] | None:
+    """Приборы с названным номером среди одинаково названных, иначе None."""
+    groups: dict[str, list[tuple[int | None, Entity]]] = {}
+    for entity in pool:
+        value, base = _number_and_base(entity)
+        groups.setdefault(base, []).append((value, entity))
+    for members in groups.values():
+        numbers = {value for value, _ in members if value is not None}
+        if len(members) < 2 or not numbers:
+            continue
+        exact = [entity for value, entity in members if value == number]
+        if not exact and number == 1:
+            exact = [entity for value, entity in members if value is None]
+        if exact:
+            return exact
+    return None
+
+
 def names_a_lamp(entity: Entity) -> bool:
     """Имя прибора должно говорить, что это светильник.
 
@@ -814,39 +910,53 @@ def pick_fallback(
 
 def light_only_phrase(text: str) -> bool:
     """Фраза просит только свет комнаты: ни другого прибора, ни отсрочки, ни «второго»."""
+    words = set(text.split())
     left = (
-        set(text.split())
+        words
         - set(place_words(text))
         - FILLER
         - set(GENERIC)
         - set(LIGHT_SYNONYMS)
         - set(SWITCH_VERBS)
         - set(ACTION_FORMS)
-        - {"в", "на", "и"}
+        - EVERY_WORDS
+        - STRIP_PHRASE_WORDS
+        - NIGHT_PHRASE_WORDS
+        - {"в", "во", "на", "и", "а"}
     )
-    left = {word for word in left if not word.isdigit()}
+    strip_named = bool(words & STRIP_PHRASE_WORDS)
+    # «Второй свет в зале», «лента один» — номер это примета прибора, а не лишнее слово.
+    left = {
+        word
+        for word in left
+        if not word.isdigit()
+        and not (
+            word in SPOKEN_NUMBERS
+            and (strip_named or not any(word.startswith(ordinal) for ordinal in ORDINALS))
+        )
+    }
     return not left
 
 
 def all_lights_in_place(
     phrase: str, entities: Sequence[Entity], place: str
 ) -> tuple[list[str], list[str]]:
-    """Светильники комнаты: основные и «добавочные» (ночник, ambilight, лента).
+    """Светильники комнаты: что переключить и что гасить в запасе.
 
-    «Выключи свет на кухне» — это потолочный свет, а не заодно ночник: добавочные
-    попадают в ответ только когда основных в комнате нет. Запасной список нужен
-    на случай, когда всё основное уже погашено, а добавочное горит: тогда человеку
-    именно его и надо выключить.
+    Категория главнее слова «все»: «все ленты» — ленты комнаты, «весь свет» — всё
+    (лампы, ночник, ленты), «лампы» — только обычные лампы, «ночник» — только
+    ночник. Просто «свет в комнате» — потолочные лампы, а ночник идёт в запас:
+    его гасят, только если основное уже погашено. Ленты и подсветка в «свете
+    комнаты» не участвуют никогда.
     Технику (увлажнитель, вентилятор) не трогаем.
     """
-    if not wants_light(phrase):
-        return [], []
     words = set(normalize(phrase).split())
-    specific = {"ночник", "ночники", "лента", "ленту", "ленты", "подсветка", "подсветку", "амбилайт"}
-    if words & specific:
+    # Слова «лента», «ночник», «лампы» запускают разбор только в команде: «что с ночником» — вопрос.
+    named = bool(words & (STRIP_PHRASE_WORDS | LAMP_PLURAL_WORDS | NIGHT_PHRASE_WORDS))
+    if not wants_light(phrase) and not (named and has_action_verb(normalize(phrase))):
         return [], []
     registered = any(area_hit(entity, place) for entity in entities)
-    lamps = [
+    lights = [
         entity
         for entity in entities
         if entity.domain == "light"
@@ -856,11 +966,44 @@ def all_lights_in_place(
         and "led_ring" not in entity.entity_id
         and names_a_lamp(entity)
     ]
-    main = [entity.entity_id for entity in lamps if not names_extra_light(entity)]
-    extra = [entity.entity_id for entity in lamps if names_extra_light(entity)]
-    if main:
-        return main, extra
-    return extra, []
+    strips = [entity for entity in lights if names_strip(entity)]
+    lamps_ent = [entity for entity in lights if not names_strip(entity) and not names_night(entity)]
+    lamps = [entity.entity_id for entity in lamps_ent]
+    nights = [
+        entity.entity_id for entity in lights if names_night(entity) and not names_strip(entity)
+    ]
+    strip_ids = [entity.entity_id for entity in strips]
+    # Слово категории главнее слова «все»: «все ленты» — это только ленты.
+    if words & STRIP_PHRASE_WORDS:
+        named_strips = _strips_by_word(strips, words)
+        strip_ids = [entity.entity_id for entity in named_strips]
+        if words & (STRIP_PLURAL_WORDS | EVERY_WORDS) or len(strip_ids) <= 1:
+            return (strip_ids, []) if strip_ids else ([], [])
+        # «Ленту один» — по номеру среди нумерованных лент комнаты.
+        number = spoken_number(phrase)
+        if number is not None:
+            exact = numbered_exact(named_strips, number)
+            if exact and len(exact) == 1:
+                return [exact[0].entity_id], []
+        # Одна лента в единственном числе, а лент несколько: одинаковые по названию — все,
+        # разные — не угадываем (отдаём модели).
+        names = {entity.name for entity in named_strips}
+        return (strip_ids, []) if len(names) == 1 else ([], [])
+    # «Ночник» назван — только ночник.
+    if words & NIGHT_PHRASE_WORDS:
+        return (nights, []) if nights else ([], [])
+    # «Выключи весь свет в зале», «все лампы» — всё: лампы, ночник, ленты и подсветка.
+    if words & EVERY_WORDS:
+        whole = lamps + nights + strip_ids
+        return (whole, []) if whole else ([], [])
+    # Просто «лампы» (без «все») — только обычные лампы комнаты, ночник не трогаем.
+    if words & LAMP_PLURAL_WORDS:
+        return (lamps, []) if lamps else ([], [])
+    # Просто «свет в комнате»: потолочные лампы. Ночник — запасной, только если лампы погашены.
+    # Ленту и подсветку сюда не добавляем никогда.
+    if lamps:
+        return lamps, nights
+    return nights, []
 
 
 def steer_light(phrase: str, actions: list[Action], entities: Sequence[Entity]) -> list[Action]:
