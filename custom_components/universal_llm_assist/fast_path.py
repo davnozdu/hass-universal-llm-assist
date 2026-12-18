@@ -511,16 +511,6 @@ def fix_room_typos(text: str, entities: Sequence[Entity], area_aliases: dict[str
             continue
         if len(word) < 4 or any(room_word_hit(name, word) for name in names):
             continue
-        # «лампа на столе»: слово из имени прибора — не опечатка в комнате.
-        if any(
-            word_hit(part, {word})
-            for entity in entities
-            for alias in aliases(entity)
-            for part in alias.split()
-            if len(part) >= 3 and not any(room_word_hit(name, part) for name in names)
-            and not any(_one_edit(_folded(part), _folded(name)) for name in names)
-        ):
-            continue
         folded = {_folded(form) for form in room_forms(word)}
         close = {
             name
@@ -532,9 +522,22 @@ def fix_room_typos(text: str, entities: Sequence[Entity], area_aliases: dict[str
                 if min(len(f), len(form)) >= 4
             )
         }
-        if len(close) == 1:
-            words[i] = close.pop()
-            changed = True
+        if len(close) != 1:
+            continue
+        # «лампа на столе»: слово из имени прибора — не опечатка в комнате. Эта
+        # проверка обходит все приборы дома, поэтому идёт последней: до неё доходит
+        # только слово, похожее ровно на одну комнату (редкий случай).
+        if any(
+            word_hit(part, {word})
+            for entity in entities
+            for alias in aliases(entity)
+            for part in alias.split()
+            if len(part) >= 3 and not any(room_word_hit(name, part) for name in names)
+            and not any(_one_edit(_folded(part), _folded(name)) for name in names)
+        ):
+            continue
+        words[i] = close.pop()
+        changed = True
     return " ".join(words) if changed else text
 
 

@@ -9,6 +9,7 @@ CONF_DENOISE = "local_denoise"
 CONF_VOICE = "local_voice"
 CONF_SPEED = "local_speed"
 CONF_THREADS = "local_threads"
+CONF_LISTEN_CUE = "local_listen_cue"
 
 ASR_MODE_ACCURATE = "accurate"
 ASR_MODE_FAST = "fast"
@@ -35,6 +36,7 @@ DEFAULTS = {
     CONF_VOICE: "xenia",
     CONF_SPEED: 1.0,
     CONF_THREADS: 4,
+    CONF_LISTEN_CUE: True,
 }
 
 MODELS_DIR = "local_voice"

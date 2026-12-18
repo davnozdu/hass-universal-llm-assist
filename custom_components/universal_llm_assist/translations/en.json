@@ -174,7 +174,8 @@
           "local_voice": "Voice",
           "local_speed": "Speech speed",
           "local_threads": "CPU threads",
-          "local_denoise": "Noise reduction and gain"
+          "local_denoise": "Noise reduction and gain",
+          "local_listen_cue": "Chime after a question"
         },
         "data_description": {
           "local_voice_enabled": "Adds Local Voice to the speech-to-text and text-to-speech choices of voice pipelines. About 57 MB of models are downloaded the first time.",
@@ -182,7 +183,8 @@
           "local_asr_mode": "Accurate weighs 4 hypotheses and is about a quarter slower. Fast keeps one.",
           "local_voice": "Voice for answers (Russian only).",
           "local_speed": "1 is normal speed.",
-          "local_threads": "CPU cores used for recognition and speech."
+          "local_threads": "CPU cores used for recognition and speech.",
+          "local_listen_cue": "After the agent asks something (\"Is that right?\", \"Please clarify\"), a short two-note chime plays at the end of the reply: the speaker is listening for your answer. Works with the Local Voice speech engine."
         }
       },
       "local_escalation": {
@@ -219,7 +221,7 @@
       },
       "local_confirm_window": {
         "title": "How long to wait",
-        "description": "Window in which “no” is treated as the answer to “right?”.",
+        "description": "Window in which “yes” or “no” counts as the answer to “right?”. It starts when the question is asked, so it is never shorter than 20 seconds even if a smaller value is set here: speaking the question and recognising the answer take a few seconds. You can answer right away or later with the wake word on the same speaker. Once the window closes, what was done stays done, the command is not learned, and “no” no longer rolls it back.",
         "data": {
           "local_confirm_window": "Wait, s"
         }
