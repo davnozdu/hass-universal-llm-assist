@@ -225,8 +225,12 @@ class TwoRoomsTest(unittest.TestCase):
                          ["light.svet_tualet_nightlight", "light.svet_vanna_nightlight"])
 
     def test_device_after_and_is_not_a_room(self):
-        # «... и телевизор» — это прибор, а не вторая комната.
-        self.assertIsNone(fast_path.match("включи свет в зале и телевизор", ENTITIES))
+        # «... и телевизор» — это прибор, а не вторая комната: глагол один на обе части.
+        actions = fast_path.match("включи свет в зале и телевизор", ENTITIES)
+        self.assertEqual(
+            [(a.arguments["entity_id"], a.arguments["service"]) for a in actions],
+            [("light.zal", "turn_on"), ("media_player.televizor", "turn_on")],
+        )
 
     def test_verb_is_not_a_device_name(self):
         # В доме есть сценарий «Выключи зал»: глагол не должен уводить фразу на него.
