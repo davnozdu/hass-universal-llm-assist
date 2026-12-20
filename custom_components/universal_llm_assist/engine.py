@@ -77,8 +77,15 @@ def binary_path(name: str, machine: str | None = None) -> Path:
 class AsrServer:
     """A long-running lvasr process holding the recognition model in memory."""
 
-    def __init__(self, binary: Path, model: Path, vad: Path, threads: int) -> None:
+    def __init__(
+        self, binary: Path, model: Path, vad: Path, threads: int,
+        *, clean: str | None = None,
+    ) -> None:
         self._args = [str(binary), f"--model={model}", f"--vad={vad}", f"--threads={threads}"]
+        if clean is not None:
+            if clean not in ("dpdfnet", "gain"):
+                raise ValueError(f"Unknown native cleaning mode: {clean}")
+            self._args.append(f"--clean={clean}")
         self._proc: asyncio.subprocess.Process | None = None
         self._lock = asyncio.Lock()
         self._stderr_task: asyncio.Task | None = None
@@ -111,7 +118,11 @@ class AsrServer:
     @staticmethod
     async def _log_stderr(proc: asyncio.subprocess.Process) -> None:
         while line := await proc.stderr.readline():
-            LOGGER.debug("%s", line.decode("utf-8", "replace").rstrip())
+            message = line.decode("utf-8", "replace").rstrip()
+            if message.startswith("[lvasr] warning:"):
+                LOGGER.warning("%s", message)
+            else:
+                LOGGER.debug("%s", message)
 
     async def _kill(self) -> None:
         proc, self._proc = self._proc, None

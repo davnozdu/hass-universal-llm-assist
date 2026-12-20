@@ -53,7 +53,7 @@ Two on-device engines for Assist pipelines, the same ones that run on XREAL One 
 - **Speech recognition:** [tinyasr](https://github.com/dkaraush/tinyasr) Zipformer model `en-ru-uk` (Russian, English, Ukrainian).
 - **Speech:** Silero v5.6 Russian voices (`xenia`, `baya`, `kseniya`, `aidar`, `eugene`) through a small C engine. Stress and «ё» are placed automatically.
 
-Audio never leaves the machine. Two static executables for x86_64 and aarch64 (2 MB) ship with the integration; no Python packages are installed. The models (57 MB) are downloaded once into `config/local_voice/` from the `models-v1` release and checked by SHA-256.
+Audio never leaves the machine. Two static executables for x86_64 and aarch64 ship with the integration; no Python packages are installed. The recognizer includes native FP32 DPDFNet noise reduction and its weights (about 10 MB per architecture), with no separate service or model download for noise reduction. The models (57 MB) are downloaded once into `config/local_voice/` from the `models-v1` release and checked by SHA-256.
 
 The intent model `functiongemma-ha-ru-v5-q8_0.gguf` is downloaded from HuggingFace. If HuggingFace does not answer, the same file is taken from the `models-v2` release on GitHub (upload the plain `.gguf` there under that exact name); both are checked by the same SHA-256. If neither has it, put the file into `config/local_voice/` by hand.
 
@@ -64,12 +64,15 @@ The intent model `functiongemma-ha-ru-v5-q8_0.gguf` is downloaded from HuggingFa
 | --- | --- | --- |
 | Recognition language | Russian | Russian, English, Ukrainian, or Automatic (the model picks among the three; more mistakes). Applies regardless of the pipeline language. |
 | Recognition mode | Accurate | Accurate weighs 4 hypotheses (beam search), about a quarter slower; Fast keeps one. |
+| Voice cleaning | Neural DPDFNet | Removes background noise locally before recognition. Existing installations retain the original spectral filter; select Neural (DPDFNet) in Local voice settings to try it. Quiet-speech gain remains active when noise reduction is off. |
 | Voice / speed | xenia / 1.0 | Can also be overridden per pipeline or in `tts.speak`. |
 | CPU threads | 4 | |
 
 Speed on an Intel Celeron N5095 (no AVX): 10 s of speech is recognized in 2.4 s (accurate) or 1.9 s (fast); an 8.8 s answer is synthesized in 0.85 s, a short one in 0.16 s. The recognizer keeps its model in memory (about 120 MB); the speech engine maps its model per answer.
 
-The engines' source is in `native/` (`./native/build.sh` builds both architectures; needs rustup, zig and git). The speech model is converted from the original Silero weights with `tools/export_model.py` (needs PyTorch).
+Noise reduction is applied to collected phrases, so it does not change satellite wake-word detection or recover audio already clipped at the microphone. Compare the neural and original filters on your recordings: cleaner audio does not guarantee fewer recognition errors, especially for distant speech.
+
+The engines' source is in `native/` (`./native/build.sh` builds both architectures; needs rustup, zig and git, plus build-time NumPy/ONNX for the DPDFNet exporter). Native denoising details and reference tests are in [native/dpdfnet/README.md](native/dpdfnet/README.md). The speech model is converted from the original Silero weights with `tools/export_model.py` (needs PyTorch).
 
 ### Local FunctionGemma (intent model on this machine)
 

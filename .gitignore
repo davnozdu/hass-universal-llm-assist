@@ -5,3 +5,5 @@ native/.tinyasr/
 native/host/
 .pytest_cache/
 *.pt
+
+native/dpdfnet/generated/

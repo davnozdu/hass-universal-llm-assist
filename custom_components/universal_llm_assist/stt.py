@@ -87,12 +87,14 @@ class LocalVoiceSTT(SpeechToTextEntity):
         # A WAV file (HTTP API) or raw PCM (Assist pipeline).
         if pcm[:4] == b"RIFF" and (pos := pcm.find(b"data", 12)) != -1:
             pcm = pcm[pos + 8 :]
-        # Гул и громкость: распознаватель получает уже готовый звук.
+        # Native DPDFNet and gain run in the existing recognizer process.
+        # Only the legacy spectral mode uses numpy/scipy in a worker thread.
         from .audio_clean import clean_pcm, save_last_wav
 
         raw = pcm
-        denoise = bool(self._runtime.settings.get(CONF_DENOISE, True))
-        pcm = await self.hass.async_add_executor_job(clean_pcm, pcm, 16000, denoise)
+        if self._runtime.native_cleaning is None:
+            denoise = bool(self._runtime.settings.get(CONF_DENOISE, True))
+            pcm = await self.hass.async_add_executor_job(clean_pcm, pcm, 16000, denoise)
         if LOGGER.isEnabledFor(logging.DEBUG):
             # Живая запись последней фразы: по ней видно, где шум, а где речь.
             await self.hass.async_add_executor_job(

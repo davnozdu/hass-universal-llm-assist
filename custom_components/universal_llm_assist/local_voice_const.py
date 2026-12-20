@@ -6,6 +6,9 @@ CONF_LOCAL_ENABLED = "local_voice_enabled"
 CONF_ASR_LANGUAGE = "local_asr_language"
 CONF_ASR_MODE = "local_asr_mode"
 CONF_DENOISE = "local_denoise"
+CONF_DENOISE_MODE = "local_denoise_mode"
+DENOISE_DPDFNET = "dpdfnet"
+DENOISE_SPECTRAL = "spectral"
 CONF_VOICE = "local_voice"
 CONF_SPEED = "local_speed"
 CONF_THREADS = "local_threads"
@@ -33,6 +36,7 @@ DEFAULTS = {
     CONF_ASR_LANGUAGE: "ru",
     CONF_ASR_MODE: ASR_MODE_ACCURATE,
     CONF_DENOISE: True,
+    CONF_DENOISE_MODE: DENOISE_DPDFNET,
     CONF_VOICE: "xenia",
     CONF_SPEED: 1.0,
     CONF_THREADS: 4,

@@ -25,6 +25,9 @@ from homeassistant.helpers.selector import (
 from .engine import AsrServer, EngineError, binary_path, synthesize
 from .local_voice_const import (
     CONF_DENOISE,
+    CONF_DENOISE_MODE,
+    DENOISE_DPDFNET,
+    DENOISE_SPECTRAL,
     ASR_AUTO,
     ASR_BEAM,
     ASR_LANGUAGES,
@@ -52,7 +55,14 @@ LOGGER = logging.getLogger(__name__)
 
 def local_settings(settings: dict[str, Any]) -> dict[str, Any]:
     """Local voice values from merged entry settings, with defaults."""
-    return {key: settings.get(key, default) for key, default in DEFAULTS.items()}
+    result = {key: settings.get(key, default) for key, default in DEFAULTS.items()}
+    # Existing installations keep their filter until the user chooses the new
+    # mode. Fresh configurations start with the bundled neural denoiser.
+    if CONF_DENOISE_MODE not in settings and (
+        CONF_DENOISE in settings or settings.get(CONF_LOCAL_ENABLED, False)
+    ):
+        result[CONF_DENOISE_MODE] = DENOISE_SPECTRAL
+    return result
 
 
 def recognition_languages(setting: str) -> str:
@@ -81,6 +91,15 @@ class LocalVoiceRuntime:
         self._tts_binary: Path | None = None
         self._stopped = False
 
+    @property
+    def native_cleaning(self) -> str | None:
+        """None keeps the legacy Python filter; other modes run inside lvasr."""
+        if not self.settings[CONF_DENOISE]:
+            return "gain"
+        if self.settings[CONF_DENOISE_MODE] == DENOISE_DPDFNET:
+            return "dpdfnet"
+        return None
+
     async def async_ready(self) -> None:
         """Make sure models are present and the recognizer is running."""
         async with self._lock:
@@ -101,6 +120,7 @@ class LocalVoiceRuntime:
                 self.directory / MODEL_ASR.name,
                 self.directory / MODEL_VAD.name,
                 int(self.settings[CONF_THREADS]),
+                clean=self.native_cleaning,
             )
             try:
                 await asr.start()
@@ -163,6 +183,13 @@ def local_voice_schema(current: dict[str, Any]) -> vol.Schema:
                 )
             ),
             vol.Required(CONF_DENOISE, default=values[CONF_DENOISE]): BooleanSelector(),
+            vol.Required(CONF_DENOISE_MODE, default=values[CONF_DENOISE_MODE]): SelectSelector(
+                SelectSelectorConfig(
+                    options=[DENOISE_DPDFNET, DENOISE_SPECTRAL],
+                    translation_key="local_denoise_mode",
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
+            ),
             vol.Required(CONF_ASR_MODE, default=values[CONF_ASR_MODE]): SelectSelector(
                 SelectSelectorConfig(
                     options=[ASR_MODE_ACCURATE, ASR_MODE_FAST],
@@ -194,6 +221,7 @@ def clean_local_input(user_input: dict[str, Any]) -> dict[str, Any]:
         CONF_ASR_LANGUAGE: user_input[CONF_ASR_LANGUAGE],
         CONF_ASR_MODE: user_input[CONF_ASR_MODE],
         CONF_DENOISE: bool(user_input[CONF_DENOISE]),
+        CONF_DENOISE_MODE: user_input.get(CONF_DENOISE_MODE, DENOISE_SPECTRAL),
         CONF_VOICE: user_input[CONF_VOICE],
         CONF_SPEED: round(float(user_input[CONF_SPEED]), 2),
         CONF_THREADS: int(user_input[CONF_THREADS]),

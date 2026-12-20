@@ -12,6 +12,12 @@
 set -eu
 cd "$(dirname "$0")"
 ROOT=$(cd .. && pwd)
+# Export is a developer-only step (numpy + onnx). The installed integration
+# ships native executables with the graph and FP32 weights already compiled in.
+if [ ! -f "$ROOT/native/dpdfnet/generated/dpdfnet_graph.h" ]; then
+    "${PYTHON:-python3}" "$ROOT/tools/export_dpdfnet.py" --output "$ROOT/native/dpdfnet/generated" \
+        --model "$ROOT/native/dpdfnet/generated/baseline.onnx"
+fi
 TINYASR_REV=5144cc9dc6251fc6f451d59f3431e1664ab07fc3
 T=${TINYASR:-$ROOT/native/.tinyasr}
 if [ ! -d "$T" ]; then
@@ -26,7 +32,8 @@ strip_bin() {
 if [ "${1:-}" = "--host" ]; then
     mkdir -p host
     (cd "$T" && cargo build -q --release --lib --features c-api)
-    cc -O2 -Wall -Wextra -I"$T/include" lvasr.c "$T/target/release/libtinyasr.a" -lpthread -lm -o host/lvasr
+    cc -O3 -Wall -Wextra -I"$T/include" lvasr.c audio_prepare.c dpdfnet/dpdfnet.c \
+        "$T/target/release/libtinyasr.a" -lpthread -lm -o host/lvasr
     cc -O3 -std=c99 -Wall -Wextra xrealtts/xrealtts.c -lm -lpthread -o host/xrealtts 2>/dev/null
     ls -la host
     exit 0
@@ -41,7 +48,8 @@ for ARCH in x86_64 aarch64; do
     mkdir -p "$OUT"
     rustup target add "$RT" >/dev/null 2>&1
     (cd "$T" && cargo build -q --release --lib --features c-api --target "$RT")
-    zig cc -target "$ZT" -O2 -Wall -Wextra -I"$T/include" lvasr.c "$T/target/$RT/release/libtinyasr.a" \
+    zig cc -target "$ZT" -mcpu=$CPU -O3 -Wall -Wextra -I"$T/include" \
+        lvasr.c audio_prepare.c dpdfnet/dpdfnet.c "$T/target/$RT/release/libtinyasr.a" \
         -lunwind -lpthread -lm -static -o "$OUT/lvasr"
     # x86-64-v2 (SSE4.2, no AVX): every Intel/AMD CPU since about 2009, 30% faster than plain x86-64
     zig cc -target "$ZT" -mcpu=$CPU -O3 -std=c99 xrealtts/xrealtts.c -lm -lpthread -static \

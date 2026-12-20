@@ -1,0 +1,8 @@
+DPDFNet architecture and pretrained model weights
+Copyright Ceva, Inc.
+Licensed under the Apache License, Version 2.0.
+https://github.com/ceva-ip/DPDFNet
+https://huggingface.co/Ceva-IP/DPDFNet
+
+Modifications: fixed-shape FP32 C graph compilation, native FFT and utterance
+processing integrated into Universal LLM Assist. Original model weights unchanged.

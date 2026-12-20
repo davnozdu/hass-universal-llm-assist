@@ -10,6 +10,7 @@
  * usage: lvasr --model=FILE.tzf --vad=silero_vad.onnx [--threads=N]
  * GPL-3.0-or-later (links tinyasr). */
 #define _GNU_SOURCE
+#include <errno.h>
 #include <fcntl.h>
 #include <math.h>
 #include <stdint.h>
@@ -22,6 +23,8 @@
 #include <unistd.h>
 
 #include "tinyasr.h"
+#include "dpdfnet/dpdfnet.h"
+#include "audio_prepare.h"
 
 #define MAX_BYTES (16000 * 2 * 120) /* 2 minutes of audio */
 #define TEXT_CAP 65536
@@ -138,11 +141,16 @@ static int read_line(char *buf, size_t cap) {
 
 int main(int argc, char **argv) {
     const char *model = NULL, *vad = NULL;
+    const char *clean = "legacy";
     int threads = 4;
     for (int i = 1; i < argc; i++) {
         if (!strncmp(argv[i], "--model=", 8)) model = argv[i] + 8;
         else if (!strncmp(argv[i], "--vad=", 6)) vad = argv[i] + 6;
         else if (!strncmp(argv[i], "--threads=", 10)) threads = atoi(argv[i] + 10);
+        else if (!strncmp(argv[i], "--clean=", 8)) clean = argv[i] + 8;
+    }
+    if (strcmp(clean, "legacy") && strcmp(clean, "dpdfnet") && strcmp(clean, "gain")) {
+        printf("ERR unknown audio cleaning mode\n"); return 1;
     }
     setvbuf(stdout, NULL, _IOLBF, 0);
     if (!model || !vad) { printf("ERR usage: lvasr --model=FILE.tzf --vad=FILE.onnx [--threads=N]\n"); return 1; }
@@ -160,6 +168,9 @@ int main(int argc, char **argv) {
     if (!m) { printf("ERR model: %s\n", err); return 1; }
     tinyasr_set_threads(m, (uint32_t)threads);
     fprintf(stderr, "[lvasr] model loaded in %.2fs, threads=%d\n", now() - t0, threads);
+    DpdfNet *denoiser = !strcmp(clean, "dpdfnet") ? dpdfnet_create() : NULL;
+    if (!strcmp(clean, "dpdfnet") && !denoiser)
+        fprintf(stderr, "[lvasr] warning: DPDFNet allocation failed; using gain only\n");
 
     char langs[512] = "";
     for (uint32_t i = 0; i < tinyasr_lang_count(m); i++) {
@@ -180,14 +191,23 @@ int main(int argc, char **argv) {
         if (beam > 8) beam = 8;
         int16_t *pcm = malloc(nbytes ? nbytes : 2);
         float *f = malloc((nbytes / 2 + 1) * sizeof *f);
-        if (!pcm || !f) { printf("ERR out of memory\n"); break; }
+        if (!pcm || !f) { free(pcm); free(f); printf("ERR out of memory\n"); break; }
         if (read_full(pcm, nbytes)) { free(pcm); free(f); break; }
         size_t ns = nbytes / 2;
         for (size_t i = 0; i < ns; i++) f[i] = pcm[i] / 32768.f;
         free(pcm);
         text[0] = 0;
         if (ns > 3200) { /* under 0.2 s there is nothing to recognize */
-            normalize(f, ns);
+            if (!strcmp(clean, "legacy")) normalize(f, ns);
+            else {
+                double tc = now();
+                int neural = !strcmp(clean, "dpdfnet");
+                int ok = lv_audio_prepare(neural ? denoiser : NULL, f, ns);
+                if (neural && denoiser && !ok)
+                    fprintf(stderr, "[lvasr] warning: DPDFNet failed; using gain only\n");
+                fprintf(stderr, "[lvasr] clean=%s audio=%.2fs time=%.1fms\n",
+                        clean, ns/16000.0, (now()-tc)*1000.0);
+            }
             double ts = now();
             tinyasr_file *fl = tinyasr_file_new(m, f, ns, lang, beam);
             if (!fl) {
@@ -205,5 +225,6 @@ int main(int argc, char **argv) {
         printf("OK %s\n", text);
     }
     tinyasr_free(m);
+    dpdfnet_destroy(denoiser);
     return 0;
 }

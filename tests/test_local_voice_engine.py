@@ -35,6 +35,15 @@ def to_pcm16k(wav_bytes: bytes) -> bytes:
 
 
 class BinaryPathTests(unittest.TestCase):
+    def test_native_cleaning_is_opt_in_at_process_boundary(self):
+        legacy = engine.AsrServer(Path("asr"), Path("model"), Path("vad"), 4)
+        self.assertFalse(any(arg.startswith("--clean=") for arg in legacy._args))
+        for mode in ("dpdfnet", "gain"):
+            server = engine.AsrServer(Path("asr"), Path("model"), Path("vad"), 4, clean=mode)
+            self.assertIn(f"--clean={mode}", server._args)
+        with self.assertRaises(ValueError):
+            engine.AsrServer(Path("asr"), Path("model"), Path("vad"), 4, clean="unknown")
+
     def test_bundled_executables_per_arch(self):
         for machine, arch in (("x86_64", "x86_64"), ("AMD64", "x86_64"), ("aarch64", "aarch64")):
             for name in ("lvasr", "xrealtts"):
@@ -84,6 +93,20 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
     async def test_empty_text_is_rejected(self):
         with self.assertRaises(engine.EngineError):
             await self.say(" \n ")
+
+    async def test_native_denoise_and_gain_recognize_without_python_filters(self):
+        pcm = to_pcm16k(await self.say("Включи свет в гостиной"))
+        for mode in ("dpdfnet", "gain"):
+            server = engine.AsrServer(
+                BIN / "lvasr", MODELS / "en-ru-uk.tzf", MODELS / "silero_vad.onnx", 4,
+                clean=mode,
+            )
+            try:
+                text = await server.recognize(pcm, "ru", 4)
+                self.assertEqual(text.lower().rstrip("."), "включи свет в гостиной")
+                self.assertEqual(await server.recognize(b"", "ru", 4), "")
+            finally:
+                await server.stop()
 
 
 if __name__ == "__main__":

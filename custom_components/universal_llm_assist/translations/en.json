@@ -174,8 +174,9 @@
           "local_voice": "Voice",
           "local_speed": "Speech speed",
           "local_threads": "CPU threads",
-          "local_denoise": "Noise reduction and gain",
-          "local_listen_cue": "Chime after a question"
+          "local_denoise": "Noise reduction",
+          "local_listen_cue": "Chime after a question",
+          "local_denoise_mode": "Voice cleaning method"
         },
         "data_description": {
           "local_voice_enabled": "Adds Local Voice to the speech-to-text and text-to-speech choices of voice pipelines. About 57 MB of models are downloaded the first time.",
@@ -184,7 +185,8 @@
           "local_voice": "Voice for answers (Russian only).",
           "local_speed": "1 is normal speed.",
           "local_threads": "CPU cores used for recognition and speech.",
-          "local_listen_cue": "After the agent asks something (\"Is that right?\", \"Please clarify\"), a short two-note chime plays at the end of the reply: the speaker is listening for your answer. Works with the Local Voice speech engine."
+          "local_listen_cue": "After the agent asks something (\"Is that right?\", \"Please clarify\"), a short two-note chime plays at the end of the reply: the speaker is listening for your answer. Works with the Local Voice speech engine.",
+          "local_denoise_mode": "The neural mode removes background noise before recognition. The original filter is available for comparison. Quiet speech is amplified even with noise reduction off."
         }
       },
       "local_escalation": {
@@ -321,6 +323,12 @@
         "daily": "once a day",
         "weekly": "once a week",
         "monthly": "once a month"
+      }
+    },
+    "local_denoise_mode": {
+      "options": {
+        "dpdfnet": "Neural (DPDFNet)",
+        "spectral": "Original spectral filter"
       }
     }
   }
